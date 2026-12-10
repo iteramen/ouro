@@ -15,6 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from .records import live_anchors
 from .runtime.process import DriverError, R, child_env, feed, worker_env
 
 PLUGIN = Path(__file__).resolve().parents[2]
@@ -292,13 +293,17 @@ class Env:
         return str(p)
 
     def dead_anchors(self, body, ref, need_one=False, need_frag=False):
-        """The anchor gate's findings for a body at a ref (`Get-AnchorFindings.ps1` over the tracked files): none when every anchor line resolves; with `need_one`, a body with no parseable anchor is a finding, as the shape gate reads it; with `need_frag`, so is a body in which the gate greps no quoted fragment."""
+        """The anchor gate's findings for a body at a ref (`Get-AnchorFindings.ps1` over the tracked files): none when every anchor line resolves,
+        a landed checklist part's own `Part j:` anchor lines skipped (`live_anchors`); with `need_one`, a body with no parseable anchor is a
+        finding, as the shape gate reads it, the whole body counted; with `need_frag`, so is a body in which the gate greps no quoted fragment."""
         q = lambda p: str(p).replace("'", "''")  # a PowerShell single-quoted literal
-        bf = self.body_file("anchor-body.md", body)
+        def call(name, text):
+            return f"Get-AnchorFindings -Text ([IO.File]::ReadAllText('{q(Path(self.body_file(name, text)).as_posix())}')) -Ref '{q(ref)}'"
+        live = live_anchors(body)
         ps = self.scratch / "anchors.ps1"
-        write_bytes(ps, f". '{q((BIN / 'Get-AnchorFindings.ps1').as_posix())}'\n$t = [IO.File]::ReadAllText('{q(Path(bf).as_posix())}')\n"
-                        f"$r = Get-AnchorFindings -Text $t -Ref '{q(ref)}'\nWrite-Output \"COUNT: $($r.PathCount + $r.FragCount)\"\n"
-                        f"Write-Output \"FRAGS: $($r.FragCount)\"\n$r.Findings | ForEach-Object {{ Write-Output \"FINDING: $_\" }}\n")
+        write_bytes(ps, f". '{q((BIN / 'Get-AnchorFindings.ps1').as_posix())}'\n$r = {call('anchor-body.md', live)}\n"
+                        f"$c = {call('anchor-full.md', body) if live != body else '$r'}\nWrite-Output \"COUNT: $($c.PathCount + $c.FragCount)\"\n"
+                        f"Write-Output \"FRAGS: $($c.FragCount)\"\n$r.Findings | ForEach-Object {{ Write-Output \"FINDING: $_\" }}\n")
         r = self.run([which("pwsh"), "-NoProfile", "-File", str(ps)], cwd=self.main)
         if r.code != 0:
             raise DriverError(f"the anchor check failed: {r.text}")

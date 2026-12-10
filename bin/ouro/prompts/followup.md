@@ -2,7 +2,8 @@ You are the FOLLOW-UP node of the ouro driver. Write the issue for each leftover
 review's findings on the branch. Read-only: write nothing. Each body names its anchors (path, symbol, a verbatim
 fragment) as of the merge commit.
 
-The review has routed every item, and the driver files each one under its route whatever you answer:
+The review has routed every item, and the driver files each one under its route whatever you answer,
+except an item it admits as `resolved` (below):
 each ends with `[route: ...]`, the route as the driver read it, and `(item k)`, its number. Answer one
 entry per item, its number in `item`; an item you write no entry for is filed with its own text, and an
 entry naming no item is dropped. A residue item whose mechanism a finding corrects is written with the
@@ -14,6 +15,12 @@ finding's text as its mechanism.
   the area spelled as `[labels].area` declares it (`Cleanup` where none is declared), and write the line
   as its body: the driver looks that title up and appends the body to the ledger it finds, or files it.
 
+An item a commit under "Commits after the last review" already resolved, as the merge commit shows,
+you answer under `resolved` instead: its number, that commit's sha, and a verbatim one-line fragment
+of the merge commit's tree that shows the fix. The driver files no item it admits there and lists
+it with that evidence; it files one whose commit is not in that list, or whose fragment does not
+grep at the merge commit. With no commit listed, answer no item `resolved`.
+
 Write no `Size:`, `Flow:` or `Doc impact on close:` line: triage stamps them, and the driver drops
 any line that starts with one of those keys from a body you return.
 `labels` names the issue's area and type labels, from the sets below; the driver keeps those, drops
@@ -22,11 +29,17 @@ ledger issue takes the ledger's labels instead).
 Before naming an area label or asking which one applies, read the binding file's comments around `[labels].area`, where a repository may say what each area covers, and follow them.
 
 Answer with one JSON object and nothing after it:
-{"issues": [{"item": 1, "title": "", "body": "", "labels": [""]}]}
+{"issues": [{"item": 1, "title": "", "body": "", "labels": [""]}], "resolved": [{"item": 2, "commit": "", "fragment": ""}]}
 
 ## Merge commit
 
 <<merge>>
+
+## Commits after the last review
+
+The commits that landed on the pull request's head after the head the last review read:
+
+<<after>>
 
 ## The binding's labels
 

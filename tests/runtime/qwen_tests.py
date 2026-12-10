@@ -139,7 +139,7 @@ class QwenTests(unittest.TestCase):
 
     def test_a_build_contract_runs_under_yolo_with_writes_decided_by_the_hook_and_denials_as_manual_steps(self):
         from ouro.run import Run
-        answer = dict(subject="feat(app): x", body="", claims=[], gates_run=[], validation_pending=[], residue=[], manual=[],
+        answer = dict(subject="feat(app): x", body="", claims=[], gates_run=[], validation_pending=[], residue=[], manual_acceptance=[], manual=[],
                       door="", blast_radius="", stop=None, replies=[])
         hooked = [*HOOKED, {"tool": "write_file", "path": "src/a.py", "granted": True},
                   {"tool": "write_file", "path": ".claude/rules/x.md", "granted": False,

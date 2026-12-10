@@ -82,7 +82,8 @@ class ReviewSandboxTests(unittest.TestCase):
         for launch in (env, plain_env):
             self.assertEqual(launch.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY"), "1", "a Claude node never loads auto-memory")
         settings = json.loads(sandboxed[sandboxed.index("--settings") + 1])
-        self.assertEqual(settings, {"sandbox": {"enabled": True, "allowUnsandboxedCommands": False, "failIfUnavailable": True,
+        self.assertEqual(settings, {"crossSessionInbound": "refuse",
+                                    "sandbox": {"enabled": True, "allowUnsandboxedCommands": False, "failIfUnavailable": True,
                                                 "network": {"allowedDomains": []}}})
         self.assertEqual(cwd, "/review-copy", "the sandbox's write scope is the cwd, the review copy")
         self.assertIn("Bash", sandboxed[sandboxed.index("--allowedTools") + 1].split(","))
@@ -90,8 +91,13 @@ class ReviewSandboxTests(unittest.TestCase):
                          "a sandboxed probe grants Bash alone of the two shells")
         self.assertIn("PowerShell", plain[plain.index("--allowedTools") + 1].split(","))
         self.assertEqual(sandboxed[sandboxed.index("--disallowedTools") + 1],
-                         "Bash(git push *),Bash(git commit *),Bash(gh *),PowerShell(git push *),PowerShell(git commit *),PowerShell(gh *)")
-        self.assertNotIn("--settings", plain, "without the key a PROBE review launches as before")
+                         "Bash(git push *),Bash(git commit *),Bash(gh *),PowerShell(git push *),PowerShell(git commit *),PowerShell(gh *),"
+                         "SendMessage,ListAgents")
+        self.assertEqual(json.loads(plain[plain.index("--settings") + 1]), {"crossSessionInbound": "refuse"},
+                         "without the key a PROBE review carries only the cross-session refusal")
+        for launch in (sandboxed, plain):
+            denied = launch[launch.index("--disallowedTools") + 1].split(",")
+            self.assertTrue({"SendMessage", "ListAgents"} <= set(denied), "a Claude node cannot reach another session")
 
     def test_qwen_has_a_route_on_linux_alone_needs_usr_bin_bwrap_and_is_admitted_with_it(self):
         from ouro.runtime import qwen

@@ -26,7 +26,7 @@ INHERITED = {**{key: "private-credential" for key in process.PUBLISHING_CREDENTI
 PROBE_KEYS = {*process.PUBLISHING_CREDENTIALS, "GH_CONFIG_DIR", "GIT_SSH_COMMAND", "GIT_TERMINAL_PROMPT",
               "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1", "GIT_CONFIG_KEY_2", "GIT_CONFIG_VALUE_2"}
 REVIEW = {"verdict": "CLEAN", "findings": [], "residue": [], "false_record_sentences": 0, "files_read": [], "stop": None}
-BUILT = dict(subject="feat(app): x", body="", claims=[], gates_run=[], validation_pending=[], residue=[], manual=[],
+BUILT = dict(subject="feat(app): x", body="", claims=[], gates_run=[], validation_pending=[], residue=[], manual_acceptance=[], manual=[],
              door="", blast_radius="", stop=None, replies=[])
 CHECKED = {"finding": "x", "stop": None}
 

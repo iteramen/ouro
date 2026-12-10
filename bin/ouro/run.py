@@ -23,12 +23,14 @@ from .acceptance import (acceptance_commands, acceptance_declarations, acceptanc
                          empty_list, part_body, runners)
 from .coordination import Claim
 from .records import (
-    BUILD_LINE, FIX_CAP, MIN_TIME, ORDER, PENDING_MARK, RELEASE_NOTES, body_line, derive_flow, derive_size,
-    drawn_body, failed_gates, failure_extract, filed_follow_ups, filing_route, finding_key, fix_now, is_copilot, may_merge, needs_fix, newest_trusted_triage,
-    outside, parse_direct, parse_parts, pending_follow_ups, pending_json, pinned_residue, read_record, reader_findings, reason,
-    REPO_POLICY, release_notes, residue_route, restamped, review_comment, review_line, review_plan, review_records, routed_residue, sev, ship_policy, slugify,
-    stands, tighter, unchanged_findings, untied_routes, usage_rows, when, with_usage, without_build_lines)
-from .runtime import SANDBOXED_PROBE, review_sandbox
+    BUILD_LINE, FIX_CAP, FOLLOW_UP_MARK, MIN_TIME, ORDER, PENDING_MARK, RELEASE_NOTES, RESOLVED_HEADS, body_line, derive_flow, derive_size,
+    drawn_body, failed_gates, failure_extract, filed_follow_ups, filing_route, finding_key, fix_now, is_copilot, later_generation, live_anchors, may_merge, needs_fix, newest_trusted_triage,
+    outside, parse_direct, parse_parts, part_named, part_pr_line, part_pr_text, pending_follow_ups, pending_json, pinned_residue, read_record, reader_findings, reason,
+    REPO_POLICY, release_notes, residue_route, resolved_follow_ups, restamped, review_comment, review_line, review_plan, review_records, routed_residue, sev, ship_policy, slugify,
+    stands, tighter, unchanged_findings, untied_routes, usage_rows, when, with_part_ticked, with_usage, without_build_lines, ruling_by)
+from .records import route as given_route
+from .ledger import is_ledger
+from .runtime import GH_READS, SANDBOXED_PROBE, review_sandbox
 from .runtime.process import worker_env
 from .runtime.tools import caller_source_writable
 from .sh import DriverError, Refused, Stopped, argv_for, say, script
@@ -111,6 +113,18 @@ def acceptance_source(run):
 def granted_acceptance(run):
     """The acceptance commands BUILD is granted: the acceptance source's spans that start like a runner the binding admits."""
     return acceptance_commands(acceptance_source(run), runners(run.env))
+
+
+def gh_reads_brief(slug):
+    """The CHECKPOINT brief's GitHub reads: each GH_READS call on `slug`, or why none is granted."""
+    if not slug:
+        return "(none: on this backend the node's commands have no network, so it is granted no `gh` command)"
+    shapes = {"none": "", "optional": " [<number>]", "required": " <number>"}
+    lines = [f"- `gh {verb}{shapes[number]} -R {slug}`; flags: " + ", ".join(f"`--{f}<value>`" if f.endswith("=") else f"`--{f}`" for f in flags)
+             for verb, (number, flags) in GH_READS.items()]
+    return ("\n".join(lines) + f"\n\nEach call takes exactly one `-R {slug}`, written as shown; a number as its only argument (no URL or "
+            "branch); only its listed flags, spelled long, a value after `=`; and no shell operator, quote or redirection. A hook "
+            "refuses any other call, `--repo`, `--web`, `--watch` and `gh api` included.")
 
 
 def copy_git_dir(copy):
@@ -261,7 +275,7 @@ class Run:
 
     def fixes_line(self):
         """A pull request body's own line that fixes the issue, or carries the part this run takes."""
-        part = rf"|Part {self.k}/\d+ of #{self.n}" if self.k else ""
+        part = "|" + part_pr_text(self.n, self.k) if self.k else ""
         return re.compile(rf"(?m)^(Fixes #{self.n}{part})\s*$")
 
     def adopt(self, number):
@@ -269,7 +283,7 @@ class Run:
         e = self.env
         p = e.gh_json("pr", "view", str(number), "--json", "number,state,headRefName,baseRefName,isCrossRepository,body")
         # a part short of the last must not carry Fixes: GitHub would close the whole issue at the merge
-        line = self.fixes_line() if self.fixes else re.compile(rf"(?m)^Part {self.k}/\d+ of #{self.n}\s*$")
+        line = self.fixes_line() if self.fixes else part_pr_line(self.n, self.k)
         if (p.get("state") not in ("OPEN", "MERGED") or p.get("isCrossRepository") or p.get("baseRefName") != e.default
                 or not line.search(p.get("body") or "")):
             raise Refused(f"--pr {number}: only an open or merged pull request from this repository into {e.default} "
@@ -301,7 +315,8 @@ class Run:
         """The manual paths so far: the planned ones a hook refuses here, then those the branch's commits already carry."""
         known = [p for p in map(self.protected_path, self.manual_paths()) if p]
         if self.commits_past_base():
-            known += [m["path"] for m in self.build_facts(evidence=False)["manual"] if m["path"] not in known]
+            facts = self.build_facts(evidence=False)
+            known += [m["path"] for m in facts["manual"] + facts["manual_applied"] if m["path"] not in known]
         return known
 
     def manual_block(self):
@@ -369,6 +384,41 @@ class Run:
             if p and p not in [s["path"] for s in steps]:
                 steps.append({"path": p, "edit": ""})
         return steps
+
+    def step_applied(self, step):
+        """Whether a manual step's edit is already in HEAD, read from the form `manual_steps` gave its edit text: a denied
+        edit's {"old", "new"} JSON, `Delete this file.`, a unified diff, else a denied write's whole content. No edit is never applied."""
+        edit = step["edit"]
+        if not edit:
+            return False
+        at_head = self.tree.git("show", f"HEAD:{step['path']}", check=False)
+        try:
+            pair = json.loads(edit)
+        except ValueError:
+            pair = None
+        if isinstance(pair, dict) and isinstance(pair.get("old"), str) and isinstance(pair.get("new"), str):
+            return at_head.code == 0 and pair["new"] in at_head.out and pair["old"] not in at_head.out
+        if edit == "Delete this file.":
+            return at_head.code != 0
+        return self.diff_applied(step["path"], edit) or (at_head.code == 0 and at_head.out == edit)
+
+    def diff_applied(self, path, edit):
+        """A unified diff of `path` alone is in HEAD when it applies there in reverse and not forward; text that is no patch
+        applies neither way, and a diff that names any other file is never applied."""
+        patch = self.env.scratch / f"manual-{uuid.uuid4().hex}.patch"
+        index = patch.with_suffix(".index")  # HEAD's own index, so neither the worktree nor its index is read
+        sh.write_bytes(patch, edit if edit.endswith("\n") else edit + "\n")
+        def git(*a):
+            return self.env.run([sh.which("git"), *a], cwd=self.tree.path, env={"GIT_INDEX_FILE": str(index)})
+        def ok(*a):
+            return git(*a).code == 0
+        try:
+            names = git("apply", "--numstat", "-z", str(patch))
+            return (names.code == 0 and names.out.split("\t", 2)[2:] == [f"{path}\0"] and ok("read-tree", "HEAD")
+                    and ok("apply", "--cached", "--check", "--reverse", str(patch)) and not ok("apply", "--cached", "--check", str(patch)))
+        finally:
+            patch.unlink(missing_ok=True)
+            index.unlink(missing_ok=True)
 
     def spec_amendments(self):
         """Preserve approved comment boundaries as well as their author/triage cutoff."""
@@ -600,7 +650,10 @@ class Run:
                           "triage converts the issue, or a new `**Triage**` comment reopens the checkpoint")
         self.verify(checkpoint=True)
         cmds, commands = self.build_commands()
-        grant = "read tools and issue commands in a fresh worktree" if commands else "read tools only in the main checkout"
+        # A Codex or Qwen command node has no network, so only Claude Code reads GitHub.
+        gh = e.slug if e.runtime.backend_of("checkpointer") == "claude" else ""
+        grant = ("read tools" + (", read-only gh" if gh else "")
+                 + (" and issue commands in a fresh worktree" if commands else " in the main checkout"))
         if e.dry:
             say(f"[4] CHECKPOINT: would run node CHECKPOINT ({grant}) and post its finding as a `**Checkpoint finding**` comment")
             return 0
@@ -613,11 +666,11 @@ class Run:
             if copy:
                 self.setup_tree(copy)
             prompt = briefs.render("checkpoint", number=self.n, title=self.title, body=self.body,
-                                   commands=cmds if commands else "(none: read tools only)",
+                                   commands=cmds if commands else "(none)", gh=gh_reads_brief(gh),
                                    anchors=briefs.anchors_block(cwd, self.body), contract=briefs.contract_sections(e, (3,)))
             model = node.model(e, "checkpointer", node.DEFAULT_BUILDER)
             say(f"[4] CHECKPOINT node ({model})")
-            tools = node.Capabilities(commands=tuple(commands))
+            tools = node.Capabilities(commands=tuple(commands), gh=gh)
             ans = node.run_node("CHECKPOINT", prompt, model, tools, str(cwd), node.TIMEOUTS["CHECKPOINT"], runtime=e.runtime)
             if ans.get("stop"):
                 self.stop_issue("open decision", self.stop_text(ans["stop"]), 3)
@@ -657,10 +710,12 @@ class Run:
         if r.code != 0:
             raise DriverError(f"the anchor gate failed: {sh.cmdline(r.argv)}: {r.text}")
         found = self.anchor_findings(r.out)
+        if found and live_anchors(self.body) != self.body:  # the gate reads a landed part's own anchor lines too
+            found = e.dead_anchors(self.body, f"origin/{e.default}")
         if found:
             body = restamped(e, self.body, found)
             if body == self.body or e.dead_anchors(body, f"origin/{e.default}"):
-                self.stop_issue("dead anchor", "\n".join(f"- {f}" for f in found), 2)
+                self.stop_issue("dead anchor", "\n".join(f"- {f}" for f in part_named(self.body, found)), 2)
             e.write("re-stamp the moved anchors", argv_for("gh", "issue", "edit", str(self.n), "-R", e.slug, "--body-file", e.body_file("issue-body.md", body)))
             self.body = body
             say("[2] verify: anchors re-pointed at the file their fragments moved to, the body re-stamped")
@@ -751,7 +806,8 @@ class Run:
 
     def catch_up(self, head, tree=None, before_move=None):
         """Bring a reused worktree's head, or a local branch, to origin/<branch> when origin is ahead: a fast-forward is the only way
-        the head moves. A local head ahead of origin is kept (an express run reviews its commits before its first push); one that has
+        the head moves. A local head ahead of origin is kept (an express run reviews its commits before it pushes them, unless a host that cannot
+        validate pushed them at its validation wait); one that has
         diverged from origin stops the run naming its commits, which may be work, and nothing is reset.
         Prove the selected tip through before_move before changing a ref; return True only after a fast-forward."""
         e = self.env
@@ -872,14 +928,12 @@ class Run:
                 if not self.options.validate:
                     results, failure = validation.validate(self.tree, pending, self.wait_hint, reuse=True, execute_missing=False)
                     if failure is not None:
-                        say(f"waiting for validation: invoke `ouro run {self.n}"
-                            + (f" --part {self.k}" if self.k else "") + " --validate`")
-                        return 4
+                        return self.validation_wait(records, f"waiting for validation: invoke `ouro run {self.n}"
+                                                    + (f" --part {self.k}" if self.k else "") + " --validate`")
                 else:
                     results, failure = validation.validate(self.tree, pending, self.wait_hint, reuse=True)
                     if failure == 75:
-                        say("waiting for validation: execution unavailable; no owner ruling or fix round")
-                        return 4
+                        return self.validation_wait(records, "waiting for validation: execution unavailable; no owner ruling or fix round")
                     if failure is not None:
                         failed = results[-1]
                         tail = failure_extract(Path(failed['log']).read_text(encoding="utf-8", errors="replace"))
@@ -889,8 +943,7 @@ class Run:
             head = results[0]["sha"] if pending else self.tree.head()
             inputs = self.check_inputs(head)
             if inputs == 75:
-                say("waiting for validation: execution requires a supported lifecycle boundary")
-                return 4
+                return self.validation_wait(records, "waiting for validation: execution requires a supported lifecycle boundary")
             if inputs is not None:
                 raise Refused("execution evidence requires clean tracked/untracked inputs; preserve and resolve the worktree edits")
             at_head = [r for r in records if r["sha"] == head]
@@ -901,18 +954,16 @@ class Run:
                     continue
                 red = self.run_gates(head)
                 if red == 75:
-                    say(f"waiting for validation: invoke `ouro run {self.n}"
-                        + (f" --part {self.k}" if self.k else "")
-                        + " --validate`; execution requires a supported lifecycle boundary")
-                    return 4
+                    return self.validation_wait(records, f"waiting for validation: invoke `ouro run {self.n}"
+                                                + (f" --part {self.k}" if self.k else "")
+                                                + " --validate`; execution requires a supported lifecycle boundary")
                 self.gated.add(head)
                 if red:
                     self.fix_round(f"gate `{red[0]}` exited {red[1]}; evidence {red[3]}; the failure in its log:\n{red[2]}", records, red=True)
                     continue
             inputs = self.check_inputs(head)
             if inputs == 75:
-                say("waiting for validation: execution requires a supported lifecycle boundary")
-                return 4
+                return self.validation_wait(records, "waiting for validation: execution requires a supported lifecycle boundary")
             if inputs is not None:
                 raise Refused("execution evidence requires clean unchanged inputs after driver gates; preserve and resolve the worktree edits")
             if self.ci_mode():
@@ -976,6 +1027,9 @@ class Run:
                 if state == "fix":
                     continue
             state = "green" if self.ci_mode() else self.checks(pr, head)
+            if state == "green" and self.checks_pending(pr):
+                say(f"[8] #{pr['number']} has checks pending at {head[:7]} that the watch did not see, as a run its ready event starts: watching again")
+                state = self.checks(pr, head)
             if state == "running":
                 say(f"checks on #{pr['number']} are still running: invoke `run {self.n}` again")
                 return 0
@@ -989,7 +1043,8 @@ class Run:
         raise DriverError("the run did not converge in 40 passes")
 
     def fresh_review_needed(self, records, head):
-        """Express reviews the local range before any push: the draft opens at convergence."""
+        """Express reviews the range before the draft opens at convergence; only a host that cannot validate pushes earlier, at its
+        validation wait, with no draft."""
         return self.flow == "express" and bool(self.primary) and not any(r["sha"] == head and not needs_fix(r) for r in records)
 
     def stop_uncovered(self):
@@ -1129,7 +1184,7 @@ class Run:
         observations = (node.USAGE[-1].get("tool_calls", []) if node.USAGE
                         and node.USAGE[-1].get("node") == "BUILD" else [])
         self.acceptance_answer(ans, "BUILD")
-        pending = validation.requests(ans.get("validation_pending", []), self.validation_commands(), ans.get("gates_run") or [])
+        pending, gates_run = validation.fresh(ans, self.validation_commands())
         if not self.in_lane and self.commits_past_base():
             combined = {p["cmd"]: p for p in pending}
             for p in self.build_facts(evidence=False)["validation_pending"]:
@@ -1150,9 +1205,10 @@ class Run:
             say("  no file changed: the record rides an empty commit" + (", with the manual steps" if steps else ""))
         msg = subject + "\n\n" + without_build_lines(str(ans.get("body") or "")) + "\n" + (f"\nFixes #{self.n}\n" if self.in_lane else "")
         facts = {"door": ans.get("door") or "", "blast_radius": ans.get("blast_radius") or "", "residue": self.own_residue(ans.get("residue") or []),
-                 "gates_run": [g for g in ans.get("gates_run") or [] if isinstance(g, dict) and g.get("cmd")],
+                 "gates_run": gates_run,
                  "manual": steps, "replies": self.thread_replies(ans, threads) if threads else [],
-                 **({"fix_now": fix_now_record} if fix_now_record else {}), **({"sync": True} if self.rebasing() else {})}
+                 **({"fix_now": fix_now_record} if fix_now_record else {}), **({"sync": True} if self.rebasing() else {}),
+                 **({"manual_acceptance": ans["manual_acceptance"]} if ans.get("manual_acceptance") else {})}
         if pending:  # an answer without the field keeps the footer it always wrote
             facts["validation_pending"] = pending
         if self.in_lane:
@@ -1564,6 +1620,17 @@ class Run:
         return None
 
     # ---- push and the pull request
+    def validation_wait(self, records, message):
+        """Exit 4 for a validation wait. A host that cannot validate publishes the prepared head first, so a native Linux host's
+        `--validate` resume makes its worktree from origin/<branch> and validates that head instead of building again."""
+        try:
+            validation.check_platform()
+        except DriverError:
+            while self.tree.origin_tip() != self.tree.head() and not self.sync_and_push(records):
+                pass  # a sync conflict went to the BUILD node once; the next pass pushes its resolution, a second conflict stops
+        say(message)
+        return 4
+
     def sync_and_push(self, records):
         if not self.sync():
             return False
@@ -1647,7 +1714,7 @@ class Run:
                     raise DriverError(f"the Ouro-Build line of {sha[:7]} is not JSON: {ex}")
                 if not isinstance(facts, dict):
                     raise DriverError(f"the Ouro-Build line of {sha[:7]} is not a JSON object: reword that commit's message")
-                for key, need in (("gates_run", "cmd"), ("manual", "path"), ("replies", "comment_id"), ("residue", None)):
+                for key, need in (("gates_run", "cmd"), ("manual", "path"), ("replies", "comment_id"), ("residue", None), ("manual_acceptance", None)):
                     v = facts.get(key) or []
                     if not isinstance(v, list) or (need and not all(isinstance(x, dict) and x.get(need) for x in v)):
                         raise DriverError(f"the Ouro-Build line of {sha[:7]} holds a malformed `{key}`"
@@ -1667,7 +1734,8 @@ class Run:
                                 f"binding, or discard the branch and rebuild; then `agent-ready` back in place of `needs-ruling`, and `ouro run {self.n}`.", 3)
 
     def build_facts(self, *, evidence=True):
-        """The record's door, blast, summary, residue and build_gates: the newest BUILD answer on the branch, which describes the whole branch; its manual steps, the union over the branch's answers."""
+        """The record's door, blast, summary, residue and build_gates: the newest BUILD answer on the branch, which describes the whole branch; its manual steps,
+        the union over the branch's answers, less those whose edit is already in HEAD, which `manual_applied` holds."""
         # Metadata-only callers must not collect receipt/state evidence before validation holds its lock.
         shas = self.tree.git("rev-list", f"origin/{self.env.default}..HEAD").out.split()
         facts = [(s, self.commit_facts(s)) for s in shas]
@@ -1684,6 +1752,7 @@ class Run:
                 manual[m["path"]] = {"path": m["path"], "edit": str(m.get("edit") or "") or manual.get(m["path"], {}).get("edit", "")}
         for s, x in reversed(facts):
             self.require_granted(s, x.get("validation_pending", []), allowed)
+        applied = [m for m in manual.values() if self.step_applied(m)]
         requested = list(pending.values())
         covered = self.ci_commands()
         unselected = self.ci_commands(selected=False) - covered
@@ -1694,7 +1763,9 @@ class Run:
         return {"fix_now": fixed or self.fix_now_refused or {},
                 "door": str(f.get("door") or "") or "unstated", "blast": str(f.get("blast_radius") or "") or "unstated",
                 "summary": without_build_lines(self.tree.git("log", "-1", "--format=%b", sha).out),
-                "residue": [str(x) for x in f.get("residue") or []], "build_gates": f.get("gates_run") or [], "manual": list(manual.values()),
+                "residue": [str(x) for x in f.get("residue") or []], "build_gates": f.get("gates_run") or [],
+                "manual_acceptance": [str(x) for x in f.get("manual_acceptance") or []],
+                "manual": [m for m in manual.values() if m not in applied], "manual_applied": applied,
                 "validation_pending": shown, "validation_met": met,
                 "validation_results": validation.receipt(self.tree, caller) if caller and evidence else [],
                 "validation_attempts": validation.attempts(self.tree) if caller and evidence else []}
@@ -1751,6 +1822,9 @@ class Run:
         rec["ci_validation"] = self.ci_execution_checks
         rec["usage"] = usage_rows(node.USAGE, usage_rows(self.held_usage(), rec.get("usage")))
         rec["note"] = " ".join([rec.get("note", "")] + [s for s in self.notes if s not in rec.get("note", "")]).strip()
+        later = later_generation(self.title, self.body)
+        rec["known_limits"] = [" ".join(t.split()) for residue, found in [self.leftovers(rec, records)]
+                               for t, item in residue + found if filing_route(item, later)[0] == "limit"]
         return drawn_body(rec, review_line(records, bool(self.primary)), body)
 
     # ---- review
@@ -1758,8 +1832,11 @@ class Run:
         e = self.env
         rnd = max([r["round"] for r in records], default=0) + 1
         ans = self.reader_round(rnd, head, records) if self.primary == "reader" else None
+        rulings = []
         if ans is None:
-            ans = self.node_review(pr, head, records, rnd)
+            rulings = self.rulings()
+            ans = self.node_review(pr, head, records, rnd, rulings)
+        ans["rulings"] = [r["url"] for r in rulings]  # the driver's, never the answer's: a `ruled-out` route may name only these
         refused = [(d.get("tool_name"), d.get("tool_input") or {}) for d in ans.get("_denied") or [] if isinstance(d, dict)]
         refused = [" ".join(f"{tool} {inp.get('command') or inp.get('file_path') or ''}".split())[:160] for tool, inp in refused]
         if refused:  # a review that could not probe shows outside its findings
@@ -1771,7 +1848,8 @@ class Run:
             ans["residue"] = pinned_residue(ans["residue"], [str(x) for x in facts["residue"]])
         body = review_comment(rnd, ans, head)
         rec = {"round": rnd, "verdict": body.split("\n", 1)[0].split(": ")[1].split(" ")[0], "sha": head, "body": body,
-               "findings": ans.get("findings") or [], "residue": routed_residue(ans), "false": ans.get("false_record_sentences"), "reader": ans.get("reader")}
+               "findings": ans.get("findings") or [], "residue": routed_residue(ans), "false": ans.get("false_record_sentences"), "reader": ans.get("reader"),
+               "rulings": ans["rulings"]}
         if pr:
             e.comment_pr(pr["number"], body)
             self.refresh_body(pr, records + [rec])
@@ -1802,7 +1880,32 @@ class Run:
                 f"in a line this diff changed and IN-PR elsewhere. OUTSIDE means unrelated to the original PR, "
                 f"not merely outside this fix. Use the whole PR diff to establish attribution. Its diff:\n\n```diff\n{r.out}\n```\n\nThe findings it answers:\n\n{prior}")
 
-    def node_review(self, pr, head, records, rnd):
+    def rulings(self):
+        """The `**Ruling**` comments an approver posted on the issue, on its `Part of` umbrella and on the cleanup ledger of
+        each of the run's areas (`Cleanup` with none), each with its URL: what a `ruled-out` route may name (contract
+        section 3). A source that cannot be read carries none, and the run says so."""
+        e, approvers = self.env, self.env.approvers()
+        sources = {self.n: self.issue.get("comments") or []}
+        m = re.search(r"(?m)^Part of #(\d+)", self.body)
+        nums = [int(m.group(1))] if m else []
+        titles = {f"cleanup: {a}".lower() for a in self.areas} or {"cleanup"}
+        try:
+            nums += [int(h["number"]) for h in e.gh_json("issue", "list", "--search", "Cleanup in:title", "--state", "open", "--limit", "200",
+                                                          "--json", "number,title,state,labels")
+                     if is_ledger(h) and str(h.get("title")).lower() in titles]
+        except DriverError as x:
+            say(f"  the cleanup ledgers cannot be listed, so the REVIEW brief carries none of their rulings: {x}")
+        for k in dict.fromkeys(nums):
+            if k in sources:
+                continue
+            try:
+                sources[k] = e.gh_json("issue", "view", str(k), "--json", "comments")["comments"] or []
+            except DriverError as x:
+                say(f"  #{k}'s comments cannot be read, so the REVIEW brief carries none of its rulings: {x}")
+        return [{"url": str(c["url"]), "on": k, "author": who, "body": str(c.get("body") or "").strip()}
+                for k, cs in sources.items() for c in cs if c.get("url") and (who := ruling_by(c, approvers))]
+
+    def node_review(self, pr, head, records, rnd, rulings=()):
         e = self.env
         diff = self.tree.git("diff", f"origin/{e.default}...HEAD").out
         if len(diff) > 150000:
@@ -1816,6 +1919,7 @@ class Run:
         prompt = briefs.render("review", mode=MODE.get(self.flow, "sized"), number=self.n, head=head, title=self.title, part=self.part_scope("review"),
                                range=f"origin/{e.default}...{head}", diff=diff, body=self.body, comments=self.spec_comments(), record=record,
                                verification=prior, ci_evidence=CI_EVIDENCE_LINE if self.ci_mode() else "",
+                               rulings="\n\n".join(f"### {r['url']} ({r['author']} on #{r['on']})\n\n{r['body']}" for r in rulings) or "(none)",
                                release_notes=", ".join(f"`{p}`" for p in release_notes(self.tree.changed(), e.lookup("repo.release_notes", RELEASE_NOTES))) or "none",
                                reviewer_prompt=rp.read_text(encoding="utf-8") if rp.is_file() else "(REVIEWER-PROMPT.md is not in this tree)",
                                contract=briefs.contract_sections(e, (7,)))
@@ -2079,6 +2183,12 @@ class Run:
         self.fix_round(f"check run {bad[0][0]} failed; the failure in its log:\n" + failure_extract(log), self.records(pr))
         return "fix"
 
+    def checks_pending(self, pr):
+        """Whether #pr's checks read pending, none failed: a run its ready event started at the same head. A green state
+        here means a pull_request workflow exists (CI validation requires one)."""
+        buckets = {c.get("bucket") for c in self.env.gh_json("pr", "checks", str(pr["number"]), "--json", "name,bucket")}
+        return "pending" in buckets and buckets <= {"pass", "skipping", "pending"}
+
     def attempt_of(self, run_id, k):
         """Attempt k of a workflow run, as the API records it: its status and conclusion."""
         try:
@@ -2134,6 +2244,15 @@ class Run:
         say(f"[{step}] the branch conflicts with {self.env.default} ({where}): syncing, then the pass repeats")
         return "conflict"
 
+    def mergeability(self, n):
+        """#n's (mergeable, mergeStateStatus), read again while GitHub still computes it (UNKNOWN), five reads at most."""
+        for k in range(5):
+            v = self.env.gh_json("pr", "view", str(n), "--json", "mergeable,mergeStateStatus")
+            got = (v.get("mergeable"), v.get("mergeStateStatus"))
+            if "UNKNOWN" not in got or k == 4:
+                return got
+            time.sleep(poll_seconds())
+
     # ---- merge decision
     def decide(self, pr, head, records):
         e = self.env
@@ -2141,7 +2260,7 @@ class Run:
         if self.ci_mode() and not self.check_ci(pr, head):
             return 0
         policy, classes, whose = ship_policy(e)
-        view = e.gh_json("pr", "view", str(n), "--json", "reviewDecision,headRefOid" + ("" if e.pr_checks() else ",mergeable"))
+        view = e.gh_json("pr", "view", str(n), "--json", "reviewDecision,headRefOid")
         last = [r for r in records if r["sha"] == head]
         clean = (not self.primary) or (bool(last) and not needs_fix(last[-1]))
         cs = e.gh_json("pr", "checks", str(n), "--json", "name,bucket") if e.pr_checks() else []
@@ -2160,17 +2279,24 @@ class Run:
         if view.get("headRefOid") != head:
             say(f"waiting: #{n}'s head on GitHub reads {view.get('headRefOid')}, not the reviewed head {head}: invoke `run {self.n}` again")
             return 0
-        if view.get("mergeable") == "CONFLICTING":  # where a workflow runs, the watcher reads it
-            return self.conflicted(head, 9, "the pull request")
         if not clean:
             raise DriverError(f"the last verdict at {head} is not clean")
         rec = read_record(e.gh_json("pr", "view", str(n), "--json", "body")["body"]) or {}
-        steps = rec.get("manual") or []
-        if steps or not e.pr_checks() or not may_merge(policy, classes, self.labels, self.flow):
+        steps, applied = rec.get("manual") or [], rec.get("manual_applied") or []
+        if steps or applied or not e.pr_checks() or not may_merge(policy, classes, self.labels, self.flow):
+            mergeable, status = self.mergeability(n)  # the merge script reads it on the other path
+            if mergeable == "CONFLICTING" or status == "DIRTY":
+                return self.conflicted(head, 9, "the pull request")
+            if "UNKNOWN" in (mergeable, status):
+                say(f"waiting: GitHub still reads #{n} as {mergeable} {status} against {e.default}: nothing posted; invoke `run {self.n}` again")
+                return 0
             if not any(c.get("body", "").startswith("**Ready for merge**") and head in c.get("body", "") for c in self.pr_comments(pr)):
                 manual = ("Manual steps, applied on the branch before the merge:\n" + "\n".join(f"- `{m.get('path')}`" for m in steps) + "\n\n") if steps else ""
+                manual += ("Harness configuration the branch already changes, so a person merges it:\n"
+                           + "\n".join(f"- `{m.get('path')}`" for m in applied) + "\n\n") if applied else ""
                 e.comment_pr(n, f"**Ready for merge**\n\n{manual}{facts}\n")
             say(f"[9] ready for merge: #{n} waits for the owner's merge on GitHub" + (", after the manual steps" if steps else "")
+                + (", since the branch changes harness configuration" if applied and not steps else "")
                 + ("" if e.pr_checks() else ", since no check ran on it"))
             return 0
         subject = re.sub(r"\s*\(#\d+\)\s*$", "", pr["title"]) + f" (#{n})"
@@ -2273,6 +2399,7 @@ class Run:
         for line in r.out.splitlines():
             if line.startswith("#") or "STALE-ANCHOR" in line:
                 say("  " + line.strip())
+        self.post_manual_acceptance(pr)
         self.follow_up(pr, sha)
         self.tick_part()
         if self.fixes:
@@ -2296,38 +2423,47 @@ class Run:
             except (DriverError, Refused, Stopped) as x:
                 say(f"[10] successor #{m}: triage failed, the landing stands: {x}")
 
+    def post_manual_acceptance(self, pr):
+        """The record's manual acceptance lines, posted once on the issue for the person who runs them; nothing files them."""
+        lines = read_record(pr.get("body") or "").get("manual_acceptance") or []
+        text = f"**Manual acceptance**\n\n#{pr['number']} landed; a person proves these by hand:\n" + "\n".join(f"- {x}" for x in lines) + "\n"
+        trusted = self.env.trusted()
+        if lines and not any(str(c.get("body") or "").strip() == text.strip() and str((c.get("author") or {}).get("login") or "").lower() in trusted
+                             for c in self.issue.get("comments") or []):
+            self.env.comment_issue(self.n, text)
+            say(f"[10] the manual acceptance posted on #{self.n}")
+
     def follow_up(self, pr, sha):
         e = self.env
         n = pr["number"]
         rec = read_record(pr.get("body") or "")
         recs = review_records(self.pr_comments(pr), e.trusted(), e.approvers())
-        line = lambda f: f"{sev(f)} {f.get('file')}:{f.get('line')} {f.get('claim')} (evidence: {f.get('evidence')})"
         trusted = e.trusted()  # a comment any other account posts is data, never a list of issues to file
         posted = [str(c.get("body", "")) for c in self.pr_comments(pr) if str(c.get("body", "")).startswith("**Follow-ups filed**")
                   and str((c.get("author") or {}).get("login") or "").lower() in trusted]
         if posted and not pending_follow_ups(posted[-1]):  # read before any leftover line, which a resume would print again
             say("[11] follow-ups already filed")
             return
-        fixed_now = rec.get("fix_now") if isinstance(rec.get("fix_now"), dict) else {}
-        # one bullet per defect, as the latest round reported it: the newest record's L findings, the L findings not routed
-        # `fix-now` of the record a fix-now round answered (its `fix-now` ones drop out unless a later round re-raises them)
-        # and the later rounds' OUTSIDE ones
-        picked = {}
-        for r in recs:
-            for f in r["findings"]:
-                if ((r is recs[-1] and sev(f) == "L") or (r["round"] > 1 and outside(f))
-                        or (r["round"] == fixed_now.get("round") and sev(f) == "L" and not fix_now(f))):
-                    picked[finding_key(f)] = f
-        found = [self.leftover(line(f), f) for f in picked.values()]
-        kept = [str(x) for x in rec.get("residue", []) if not re.search(r"(?i)\b(filed|tracked|see|opened)\b.*#\d+", str(x))]  # filed already
-        routes = [(x, residue_route(recs, x)) for x in kept]
-        residue = [self.leftover(x, r) for x, r in routes]
+        later = later_generation(self.title, self.body)
+        routes, picked = self.leftovers(rec, recs)
+        found = [self.leftover(x, f, later) for x, f in picked]
+        residue = [self.leftover(x, r, later) for x, r in routes]
         untied = untied_routes(recs, rec.get("residue", []))
         for u in untied:
             say(f"  {u}")
         # the PR comment carries what the console says, so an unattended run's record shows it
-        gaps = untied + [f"the review routes no item {' '.join(x.split())[:120]!r}, so it is filed as `issue`" for x, r in routes if not r]
+        gaps = untied + [f"the review routes no item {' '.join(x.split())[:120]!r}, so it is filed as `{filing_route(r, later)[0]}`" for x, r in routes if not r]
         gaps = "\n\nResidue routes not tied to the record:\n" + "\n".join(f"- {g}" for g in gaps) if gaps else ""
+        def short(x):
+            return " ".join(x["text"].split())[:120]
+        ruled = [f"{short(x)} (ruling: {x['ruling']})" for x in residue + found if x["route"] == "ruled-out"]
+        gaps += "".join(f"\n\n{head}:\n" + "\n".join(f"- {x}" for x in xs) for head, xs in
+                        (("Ruled out, not filed", ruled), ("Routed `ruled-out`, refused, so filed", [f"{short(x)}: {x['refused']}" for x in residue + found if x.get("refused")]))
+                        if xs)
+        limits = [" ".join(x["text"].split()) for x in residue + found if x["route"] == "limit"]
+        if limits:  # before the resolved sections, which a resume carries from the comment before it up to its pending mark
+            gaps += "\n\nKnown limits, not filed:\n" + "\n".join(f"- {x}" for x in limits)
+        residue, found = ([x for x in xs if x["route"] not in ("ruled-out", "limit")] for xs in (residue, found))
         if not residue and not found:
             if gaps and not posted:
                 e.comment_pr(n, "**Follow-ups filed**\n\nnone" + gaps + "\n")
@@ -2335,23 +2471,29 @@ class Run:
         areas, types = e.lookup("labels.area", []) or [], e.lookup("labels.type", []) or []
         if posted:  # the newest comment records what a failed late write left unfiled, with the items themselves
             items, filed = pending_follow_ups(posted[-1]), filed_follow_ups(posted[-1])
+            gaps += resolved_follow_ups(posted[-1])
             say(f"[11] filing the {len(items)} follow-up(s) a failed write left unfiled")
         else:  # numbered in the brief's order, residue first: the node writes item k, the driver files it under item k's route
             bullets = lambda xs, k0: "\n".join(f"- {x['text']} [route: {x['route']}" + (f", reason: {x['reason']}" if x["reason"] else "")
                                                + f"] (item {k0 + i})" for i, x in enumerate(xs)) or "(none)"
+            after = self.after_review(pr, recs)
             prompt = briefs.render("followup", merge=sha, residue=bullets(residue, 1), findings=bullets(found, len(residue) + 1),
+                                   after="\n".join(f"- {c}" for c in after) or "(none: no item may be answered `resolved`)",
                                    contract=briefs.contract_sections(e, (3,)), labels=json.dumps({"area": areas, "type": types}))
             say("[11] FOLLOWUP node")
             ans = node.run_node("FOLLOWUP", prompt, node.model(e, "triager", node.DEFAULT_BUILDER), node.READ, str(e.main), node.TIMEOUTS["FOLLOWUP"], runtime=e.runtime)
-            items, filed = self.written(residue + found, ans.get("issues") or []), []
+            done, refused = self.resolved(ans.get("resolved") or [], residue + found, after, sha)
+            items, filed = self.written(residue + found, ans.get("issues") or [], skip=done), []
+            gaps += "".join(f"\n\n{head}:\n" + "\n".join(f"- {x}" for x in xs) for head, xs in
+                            zip(RESOLVED_HEADS, (list(done.values()), refused)) if xs)
         for i, it in enumerate(items):
             try:
-                entry = self.file_follow_up(it, sha, areas, types)
+                entry = self.file_follow_up(it, sha, areas, types, n)
             except DriverError as x:  # the comment names what was filed and carries what was not, for the resume that files it
                 if filed:
                     rest = "\n".join(f"- {str(t['title']).strip()}" for t in items[i:])
                     e.comment_pr(n, "**Follow-ups filed**\n\n" + "\n".join(f"- {f}" for f in filed)
-                                 + f"\n\nNot filed, a resume files them: {x}\n\n{rest}\n\n{PENDING_MARK}{pending_json(items[i:])} -->\n")
+                                 + f"\n\nNot filed, a resume files them: {x}\n\n{rest}{gaps}\n\n{PENDING_MARK}{pending_json(items[i:])} -->\n")
                 raise
             filed.append(entry)
         e.comment_pr(n, "**Follow-ups filed**\n\n" + ("\n".join(f"- {x}" for x in filed) or "none") + gaps + "\n")
@@ -2360,18 +2502,77 @@ class Run:
             e.write("record the FOLLOWUP node's usage on the pull request", argv_for("gh", "pr", "edit", str(n), "-R", e.slug, "--body-file", f))
 
     @staticmethod
-    def leftover(text, item):
-        """A leftover as the FOLLOW-UP node is handed it: its text and the route it is filed under, the run saying when
-        that is not the route the review gave it."""
-        to, why = filing_route(item)
-        if why:
-            say(f"  leftover {' '.join(text.split())[:120]!r}: {why}, so it is filed as `{to}`")
-        return {"text": text, "route": to, "reason": reason(item)}
+    def leftovers(rec, recs):
+        """([(residue item, its route)], [(finding line, finding)]): the leftovers a landing files, its record's residue not
+        filed already and one finding per defect, as the latest round reported it: the newest record's L findings, the L
+        findings not routed `fix-now` of the record a fix-now round answered (its `fix-now` ones drop out unless a later round
+        re-raises them) and the later rounds' OUTSIDE ones."""
+        fixed_now = rec.get("fix_now") if isinstance(rec.get("fix_now"), dict) else {}
+        picked = {}
+        for r in recs:
+            for f in r["findings"]:
+                if ((r is recs[-1] and sev(f) == "L") or (r["round"] > 1 and outside(f))
+                        or (r["round"] == fixed_now.get("round") and sev(f) == "L" and not fix_now(f))):
+                    picked[finding_key(f)] = {**f, "carried": r.get("rulings") or []}
+        kept = [str(x) for x in rec.get("residue", []) if not re.search(r"(?i)\b(filed|tracked|see|opened)\b.*#\d+", str(x))]  # filed already
+        return ([(x, residue_route(recs, x)) for x in kept],
+                [(f"{sev(f)} {f.get('file')}:{f.get('line')} {f.get('claim')} (evidence: {f.get('evidence')})", f) for f in picked.values()])
 
     @staticmethod
-    def written(handed, answers):
-        """One item to file per handed leftover, under the route the driver read: the node's title, body and labels for its
-        number, the first entry naming it, or the leftover's own text where the node wrote none. No answer moves its route."""
+    def leftover(text, item, later=False):
+        """A leftover as the FOLLOW-UP node is handed it: its text and the route it is filed under, the run saying when
+        that is not the route the review gave it."""
+        to, why = filing_route(item, later)
+        if why:
+            say(f"  leftover {' '.join(text.split())[:120]!r}: {why}, so it is filed as `{to}`")
+        if to == "ruled-out":
+            url = str(item["ruling"]).strip()
+            say(f"  leftover {' '.join(text.split())[:120]!r}: ruled out by {url}, so it is not filed")
+            return {"text": text, "route": to, "reason": "", "ruling": url}
+        return {"text": text, "route": to, "reason": reason(item), **({"refused": why} if given_route(item) == "ruled-out" and why else {})}
+
+    def after_review(self, pr, recs):
+        """The `sha subject` lines of the commits on the merged pull request's head after the head its last review record read;
+        none when that head is the record's, or either is unknown."""
+        head, last = pr.get("headRefOid") or "", recs[-1]["sha"] if recs else ""
+        if not (head and last) or head == last:
+            return []
+        self.env.git("fetch", "origin", f"refs/pull/{pr['number']}/head", check=False)  # the branch is deleted by now; GitHub keeps this ref
+        r = self.env.git("log", "--format=%H %s", f"{last}..{head}", check=False)
+        if r.code != 0:
+            say(f"[11] the commits after the last review ({last[:7]}..{head[:7]}) cannot be read, so no item may be answered resolved: {r.text}")
+            return []
+        return r.out.splitlines()
+
+    def resolved(self, answers, handed, after, sha):
+        """The handed items the node answered `resolved` that the driver admits, item number to its evidence line, and a line for
+        each answer it refuses: one needs a moved head, a commit that landed after the last review, and a fragment that greps at
+        the merge commit, or the node could drop a real finding unseen. The first answer naming an item decides it, as in `written`."""
+        commits, done, refused, seen = [c.split(" ", 1)[0] for c in after], {}, [], set()
+        for a in answers:
+            a = a if isinstance(a, dict) else {}
+            k, commit, frag = str(a.get("item", "")).strip(), str(a.get("commit") or "").strip().lower(), str(a.get("fragment") or "")
+            if not (k.isdigit() and 1 <= int(k) <= len(handed)) or int(k) in seen:
+                continue
+            seen.add(int(k))
+            hit = [c for c in commits if len(commit) >= 7 and c.startswith(commit)]
+            why = ("no commit landed after the last review" if not after
+                   else f"it names {commit or 'no commit'}, not one commit that landed after the last review" if len(hit) != 1
+                   else "its fragment is empty or spans lines" if not frag.strip() or "\n" in frag
+                   else f"its fragment {frag!r} does not grep at {sha[:7]}"
+                   if self.env.git("grep", "-q", "-F", "-e", frag, sha, "--", check=False).code != 0 else "")
+            text = " ".join(handed[int(k) - 1]["text"].split())[:120]
+            if why:
+                say(f"  leftover {k}: the FOLLOWUP node answered it resolved, refused ({why}), so it is filed")
+                refused.append(f"{text}: {why}")
+            else:
+                done[int(k)] = f"{text}: resolved by {hit[0][:7]}, {frag!r} greps at {sha[:7]}"
+        return done, refused
+
+    @staticmethod
+    def written(handed, answers, skip=()):
+        """One item to file per handed leftover not in `skip`, under the route the driver read: the node's title, body and labels
+        for its number, the first entry naming it, or the leftover's own text where the node wrote none. No answer moves its route."""
         by = {}
         for a in answers:
             k = str(a.get("item") if isinstance(a, dict) else "").strip()
@@ -2379,6 +2580,8 @@ class Run:
                 by.setdefault(int(k), a)
         out = []
         for k, h in enumerate(handed, 1):
+            if k in skip:
+                continue
             a, own = by.get(k), " ".join(h["text"].split())[:100]
             if a is None:
                 say(f"  leftover {k}: the FOLLOWUP node wrote no issue for it, so it is filed with its own text")
@@ -2390,9 +2593,10 @@ class Run:
             out.append({"title": title, "body": str(a.get("body") or ""), "labels": a.get("labels") or [], "route": h["route"]})
         return out
 
-    def file_follow_up(self, it, sha, areas, types):
+    def file_follow_up(self, it, sha, areas, types, pr):
         """Files one item under its route and returns its comment entry; an item whose anchors do not resolve at the merge
-        commit is filed with those findings in its body and its entry, for triage to re-point."""
+        commit is filed with those findings in its body and its entry, for triage to re-point. An issue of its own opens with
+        the `Filed by the follow-up of #<pr>` line that marks it a later generation."""
         e = self.env
         title, body = str(it.get("title") or "").strip(), str(it.get("body") or "")
         cleanup = title == "Cleanup" or title.startswith("Cleanup: ")
@@ -2403,6 +2607,8 @@ class Run:
             area = next((low[str(x).lower()] for x in it.get("labels") or [] if str(x).lower() in low), None) or next(iter(self.areas), None)
             title = f"Cleanup: {area}" if area else "Cleanup"
         body = re.sub(r"(?m)^(?:Size|Flow|Doc impact on close):[^\n]*\n?", "", body)  # triage stamps these lines
+        if not ledger:
+            body = f"{FOLLOW_UP_MARK}{pr}\n\n{body}"
         dead, note = self.env.dead_anchors(body, sha), ""
         if dead:
             note = f" — {title}, filed with anchors that do not resolve at {sha[:7]}: {'; '.join(dead)}"
@@ -2441,7 +2647,7 @@ class Run:
             return
         e = self.env
         body = e.gh_json("issue", "view", str(self.n), "--json", "body")["body"] or ""
-        new = re.sub(rf"(?m)^- \[ \] ({self.k}\. \*\*.+?\(Flow: \w+\)\.\*\*)", r"- [x] \1", body)
+        new = with_part_ticked(body, self.k)
         if new != body:
             e.write(f"tick part {self.k}", argv_for("gh", "issue", "edit", str(self.n), "-R", e.slug, "--body-file", e.body_file("issue-body.md", new)))
 
@@ -2508,7 +2714,8 @@ class Run:
                 return self.lane_fallback(before)
             self.lane_build_record = self.lane_record("parent", None)
             built = self.build(track=False)
-            if self.build_facts(evidence=False)["manual"]:
+            facts = self.build_facts(evidence=False)
+            if facts["manual"] or facts["manual_applied"]:
                 say("[2a] direct: the build has manual steps, which the lane cannot carry")
                 return self.lane_fallback(built)
             if self.base_check(built):
@@ -2982,7 +3189,8 @@ class Run:
         self._note(gates_total=len(chosen))
         say("[5] gates: " + ("; ".join(chosen) if chosen else "none selected for the class beyond the pull request's checks") + " (a gate with paths runs only when the diff touches them)")
         say(f"[6] push: {sh.cmdline(script('Sync-Branch.ps1'))} then {sh.cmdline(script('Push-Branch.ps1'))}; "
-            f"would open a draft pull request" + (" at convergence" if self.flow == "express" else " at the first push"))
+            f"would open a draft pull request" + (" at convergence" if self.flow == "express" else " at the first push")
+            + "; a host that cannot validate pushes the branch first, with no pull request, before it waits for native-Linux validation")
         say(f"[7] REVIEW: {reviewer_label(self.review_keys)} from {self.review_whose}, size {self.size}: first reader {self.primary or 'none'}"
             f"{', then Copilot on the pull request' if self.copilot else ''}; mode {MODE.get(self.flow, 'sized')}, up to {FIX_CAP} fix rounds")
         say(f"[8] checks: {sh.cmdline(script('Watch-PullRequestChecks.ps1', '-Pr', '<PR>'))}" if e.pr_checks() else

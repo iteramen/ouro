@@ -60,6 +60,10 @@ class RecordsTests(unittest.TestCase):
         check("a numbered task-list item without the part form is no part, anywhere in the body; one of the form is, anywhere",
               recmod.parse_parts("## Deliverable\n- [ ] 1. read the value\n- [ ] 2. drop the field\n") == []
               and [k for k, _, _ in recmod.parse_parts("## Exit\n- [ ] 1. **X (Flow: full).** x\n")] == [1])
+        many = "- [ ] 1. **One (Flow: express).** a\n- [ ] 10. **Ten (Flow: full).** j\n- [ ] 1. plain item\n- [x] 2. **Two (Flow: full).** b\n"
+        check("with_part_ticked ticks part k of the part form alone: not part 10 for part 1, not a plain item, an already-ticked part unchanged",
+              recmod.with_part_ticked(many, 1) == many.replace("- [ ] 1. **One", "- [x] 1. **One")
+              and recmod.with_part_ticked(many, 2) == many and recmod.with_part_ticked(many, 3) == many)
         check("body_line takes the first Flow line", recmod.body_line("Flow: full\nFlow: express\n", "Flow") == "full")
         check("body_line is case-sensitive", recmod.body_line("flow: full\n", "Flow") is None)
         check("derive_flow: docs only is express", recmod.derive_flow(["docs/a.md"], set()) == "express")

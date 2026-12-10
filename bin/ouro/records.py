@@ -21,6 +21,21 @@ def parse_parts(body):
     return [(int(m.group(2)), m.group(1) in "xX", m.group(3)) for m in PART_ITEM.finditer(body)]
 
 
+def with_part_ticked(body, k):
+    """The body with checklist part k's box ticked; every other line, a plain numbered task item included, unchanged."""
+    return PART_ITEM.sub(lambda m: "- [x]" + m[0][5:] if m[1] == " " and int(m[2]) == k else m[0], body)
+
+
+def part_pr_text(n, k):
+    """The pattern of a checklist part's `Part k/m of #n` pull-request line, unanchored."""
+    return rf"Part {k}/\d+ of #{n}"
+
+
+def part_pr_line(n, k):
+    """A pull request body's own `Part k/m of #n` line: what a checklist part's pull request carries short of the last part."""
+    return re.compile(rf"(?m)^{part_pr_text(n, k)}\s*$")
+
+
 def sev(f):
     return str(f.get("severity", "")).strip().upper()[:1] if isinstance(f, dict) else ""
 
@@ -30,8 +45,18 @@ def outside(f):
     return isinstance(f, dict) and str(f.get("scope", "")).strip().upper() == "OUTSIDE"
 
 
-ROUTES = ("fix-now", "issue", "idea", "ledger")
+ROUTES = ("fix-now", "issue", "idea", "ledger", "ruled-out", "limit")
 REASONS = ("own-change", "data-loss", "wrong-place", "breaks-gate", "misleads-run", "open-decision")
+FLOOR = ("data-loss", "wrong-place", "breaks-gate", "misleads-run")
+FOLLOW_UP_MARK = "Filed by the follow-up of #"
+
+
+def later_generation(title, body):
+    """An issue a landing's follow-up filed (its `Filed by the follow-up of #<PR>` line) or a ledger-sweep child (its
+    `Part of #<N>` line and a title holding `sweep` and `ledger line`): its below-floor leftovers are known limits."""
+    body, low = str(body or ""), str(title or "").lower()
+    return bool(re.search(rf"(?m)^{re.escape(FOLLOW_UP_MARK)}\d+", body)
+                or (re.search(r"(?m)^Part of #\d+", body) and "sweep" in low and "ledger line" in low))
 
 
 def named(item, key, names):
@@ -55,14 +80,31 @@ def fix_now(f):
     return sev(f) in ("L", "") and route(f) == "fix-now"
 
 
-def filing_route(item):
+def filing_route(item, later=False):
     """(route, why) a leftover the fix-now round did not fix is filed under (contract section 7); `why` says why the driver
-    reads it otherwise than the review routed it, "" when the route stands. An H or M finding is an `issue`."""
+    reads it otherwise than the review routed it, "" when the route stands. An H or M finding is an `issue`; an unrouted L
+    finding is an `issue` and an unrouted residue item, which carries no severity, is `ledger`. A `ruled-out` item stands only
+    when its `ruling` is one of the URLs its review's brief carried (`carried`); otherwise it files as an unrouted item.
+    With `later`, the landed issue is a later generation's (later_generation), and a leftover that would go to `ledger`,
+    or to an `issue` with no floor reason, is `limit`."""
+    to, why = review_route(item)
+    if later and sev(item) not in ("H", "M") and (to == "ledger" or (to == "issue" and reason(item) not in FLOOR)):
+        return "limit", (f"{why}, and " if why else "") + "the landed issue is a later generation's, whose below-floor leftovers are known limits"
+    return to, why
+
+
+def review_route(item):
+    """filing_route's (route, why) before the generation cap."""
     r = route(item)
     if sev(item) in ("H", "M"):
         return "issue", ""
+    if r == "ruled-out":
+        url = str(item.get("ruling") or "").strip()
+        if url and url in (item.get("carried") or ()):
+            return r, ""
+        return ("issue" if sev(item) else "ledger"), f"it was routed `ruled-out` naming {url or 'no ruling'}, not a ruling its review's brief carried"
     if not r:
-        return "issue", "it had no route"
+        return ("issue" if sev(item) else "ledger"), "it had no route"
     if r == "issue" and not reason(item):
         return "ledger", "it was routed `issue` with no reason"
     if r == "fix-now":
@@ -100,7 +142,8 @@ def residue_route(records, item):
     """A residue item's route: the newest record's that routes its text, whitespace folded; {} when none does. The text is
     the record item's own where the entry's index pinned it, the reviewer's where it did not."""
     key = " ".join(str(item).split())
-    return next((x for r in reversed(records) for x in r.get("residue") or [] if " ".join(x["item"].split()) == key), {})
+    return next(({**x, "carried": r.get("rulings") or []} for r in reversed(records) for x in r.get("residue") or []
+                 if " ".join(x["item"].split()) == key), {})
 
 
 def untied_routes(records, items):
@@ -206,7 +249,14 @@ def parse_review_comment(c, trusted):
         except ValueError:
             ans = {}
     return {"round": int(m.group(1)), "verdict": m.group(2), "sha": m.group(3), "body": body,
-            "findings": ans.get("findings") or [], "residue": routed_residue(ans), "false": ans.get("false_record_sentences"), "reader": ans.get("reader")}
+            "findings": ans.get("findings") or [], "residue": routed_residue(ans), "false": ans.get("false_record_sentences"), "reader": ans.get("reader"),
+            "rulings": ans.get("rulings") or []}
+
+
+def ruling_by(c, approvers):
+    """The login of an approver whose comment is a `**Ruling**` (first line, trimmed); "" for any other comment or author."""
+    who = str((c.get("author") or {}).get("login") or "")
+    return who if who.lower() in approvers and str(c.get("body") or "").split("\n", 1)[0].strip().startswith("**Ruling**") else ""
 
 
 def review_records(comments, trusted, approvers=()):
@@ -221,8 +271,8 @@ def review_records(comments, trusted, approvers=()):
                 out.append(r)
             last = seen[key]
             continue
-        who = str((c.get("author") or {}).get("login") or "")
-        if last and who.lower() in approvers and str(c.get("body") or "").split("\n", 1)[0].strip().startswith("**Ruling**"):
+        who = ruling_by(c, approvers)
+        if last and who:
             last["ruled"] = who
     return sorted(out, key=lambda r: r["round"])
 
@@ -240,6 +290,16 @@ def pending_follow_ups(body):
     """The items a `**Follow-ups filed**` comment carries as unfiled, or none."""
     m = re.search(re.escape(PENDING_MARK) + r"(.*?) -->", body, re.S)
     return json.loads(m.group(1)) if m else []
+
+
+RESOLVED_HEADS = ("Resolved after review", "Answered resolved and refused, so filed")
+
+
+def resolved_follow_ups(body):
+    """The sections of a `**Follow-ups filed**` comment that list the items the FOLLOWUP node answered `resolved`, admitted
+    and refused, as the comment carries them for the comment a resume posts; empty when it lists none."""
+    m = re.search(r"\n\n(?:" + "|".join(map(re.escape, RESOLVED_HEADS)) + r"):\n.*?(?=\n\n" + re.escape(PENDING_MARK) + r"|\n*\Z)", body, re.S)
+    return m.group(0) if m else ""
 
 
 def filed_follow_ups(body):
@@ -322,6 +382,7 @@ def render_body(rec, review):
     out = [rec.get("part_line", ""), rec.get("fixes_line", ""), review]
     out = [x for x in out if x]
     out += ["## Merge danger", f"- **Door:** {rec.get('door', 'unstated')}", f"- **Blast radius:** {rec.get('blast', 'unstated')}"]
+    out += [f"- `{m.get('path')}`: already on the branch, not a manual step" for m in rec.get("manual_applied") or []]
     if rec.get("manual"):
         out.append("## Manual steps")
         for m in rec["manual"]:
@@ -329,6 +390,10 @@ def render_body(rec, review):
             if m.get("edit"):
                 fence = "`" * max(3, max((len(x) for x in re.findall(r"`+", str(m["edit"]))), default=0) + 1)
                 out += ["", "  " + fence, *["  " + line for line in str(m["edit"]).splitlines()], "  " + fence, ""]
+    if rec.get("manual_acceptance"):
+        out += ["## Manual acceptance", *[f"- {x}" for x in rec["manual_acceptance"]]]
+    if rec.get("known_limits"):
+        out += ["## Known limits", *[f"- {x}" for x in rec["known_limits"]]]
     out += ["## Summary", rec.get("summary", ""), "## Changes", *[f"- {x}" for x in c],
             "<details><summary>Verification</summary>", ""]
     out += [f"- Gates at {g['sha'][:7]}: `{g['cmd']}` exit {g['exit']}" for g in gates]
@@ -427,7 +492,7 @@ def failure_extract(log, cap=200, tail=60):
 VERIFICATION = re.compile(r"(?ms)^<details><summary>Verification</summary>$.*?^</details>$")
 
 
-DRAWN_HEADINGS = ("## Merge danger", "## Manual steps", "## Summary", "## Changes", "## Follow-up")  # every one render_body draws
+DRAWN_HEADINGS = ("## Merge danger", "## Manual steps", "## Manual acceptance", "## Known limits", "## Summary", "## Changes", "## Follow-up")  # every one render_body draws
 
 
 def body_sections(body, cut=True):
@@ -580,6 +645,38 @@ def anchor_fragments(line):
     """The quoted fragments of an anchor line that the gate checks: 12 to 120 characters, escapes undone, edge backticks cut."""
     frags = [f.replace('\\"', '"') for f in re.findall(r'"((?:[^"\\]|\\.)*)"', line)]
     return [f.strip("`") for f in frags if 12 <= len(f) <= 120]
+
+
+PART_ANCHOR = re.compile(r"(?i)^\s*(?:[-*+]|\d+[.)])\s+(?:\*\*)?Part[ \t]+(\d+)(?:\*\*)?:")
+
+
+def anchor_part(line):
+    """The k of a list line marked `Part k:`, else None."""
+    m = PART_ANCHOR.match(line)
+    return int(m.group(1)) if m else None
+
+
+def live_anchors(body):
+    """The body less each anchor line marked `Part j:` whose checklist box j is ticked: a landed part's merge rewrites the code its own
+    anchors cite, and a revert that unticks the box brings the line back into the check (contract section 3)."""
+    ticked = {k for k, done, _ in parse_parts(body) if done}
+    if not ticked:
+        return body
+    kept = [line for line, anchors in anchor_sections(body) if not (anchors and anchor_part(line) in ticked)]
+    return "\n".join(kept) + ("\n" if body.endswith("\n") else "")
+
+
+def part_named(body, findings):
+    """Each anchor finding prefixed `Part k:` when its fragment or path stands on an anchor line so marked that the gate checks: a ticked
+    part's line `live_anchors` skips names no finding."""
+    marked = [line for line, anchors in anchor_sections(live_anchors(body)) if anchors and anchor_part(line) is not None]
+    out = []
+    for f in findings:
+        frag = re.match(r"fragment no longer greps in '.+?': \"(.*)\" \(nor with lines joined", f)
+        path = re.match(r"path does not resolve: '(.+)'$", f)
+        k = next((anchor_part(line) for line in marked if (frag and frag.group(1) in anchor_fragments(line)) or (path and path.group(1) in line)), None)
+        out.append(f if k is None else f"Part {k}: {f}")
+    return out
 
 
 def restamped(e, body, findings):

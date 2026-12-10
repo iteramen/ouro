@@ -35,7 +35,7 @@ QWEN_FOLLOWUP = [
     {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "c0", "name": "read_file", "input": {"file_path": "a.txt"}}]}},
     {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "c0", "is_error": False, "content": "hello"}]}},
     {"type": "result", "subtype": "success", "session_id": "q-1", "is_error": False,
-     "usage": {"input_tokens": 3, "output_tokens": 4}, "structured_result": {"issues": []}},
+     "usage": {"input_tokens": 3, "output_tokens": 4}, "structured_result": {"issues": [], "resolved": []}},
 ]
 CLAUDE_REVIEW = {"session_id": "c-1", "structured_output": {"verdict": "CLEAN", "findings": []},
                  "usage": {"input_tokens": 5, "output_tokens": 6}, "total_cost_usd": 0.01}
@@ -152,6 +152,7 @@ class BackendInterfaceTests(unittest.TestCase):
         del node.USAGE[usage:]
         self.assertEqual(seen[0][:8], ["claude", "-p", "--output-format", "json", "--model", "opus", "--effort", "high"])
         self.assertEqual(seen[1], ["claude", "-p", "--output-format", "json", "--model", "opus", "--allowedTools", "Read",
+                                   "--disallowedTools", "SendMessage,ListAgents", "--tools", "Read", "--strict-mcp-config",
                                    "--permission-mode", "dontAsk", "--json-schema", "{}"])
         self.assertEqual(seen[2][6:8], ["--effort", "max"], "a role's effort wins over runtime.effort")
         row = diagnostics.ATTEMPTS[-1]
@@ -172,6 +173,24 @@ class BackendInterfaceTests(unittest.TestCase):
             with self.assertRaisesRegex(sh.DriverError, "lists no --effort; update Claude Code"):
                 preflight(settings)
             preflight(settings, help_text + " --effort")
+        for flag in ("--tools", "--strict-mcp-config"):
+            with self.assertRaisesRegex(sh.DriverError, f"lists no {flag}; update Claude Code"):
+                preflight(developer.Settings(), " ".join(f for f in claude.FLAGS if f != flag))
+
+    def test_a_claude_node_loads_only_the_base_names_of_its_granted_tools_and_no_mcp_server(self):
+        from ouro.runtime import claude
+        seen = []
+
+        def run(argv, **kwargs):
+            seen.append(argv)
+            return sh.R(0, json.dumps(CLAUDE_REVIEW), "", argv)
+        with patch.object(sh, "argv_for", side_effect=lambda *a: list(a)), patch.object(sh, "run", side_effect=run):
+            claude._execute("BUILD", "p", "opus", builder(["python3 check.py"]), ".", 5, None, {}, developer.Settings())
+            claude._execute("REVIEW", "p", "opus", PROBE, ".", 5, None, {}, developer.Settings())
+        for argv, want in zip(seen, ("Edit,Write,Read,Grep,Glob,Bash", "Read,Grep,Glob,Bash,PowerShell")):
+            i = argv.index("--tools")
+            self.assertEqual(argv[i:i + 3], ["--tools", want, "--strict-mcp-config"])
+            self.assertNotIn("--mcp-config", argv)
 
     def test_a_claude_advisor_reaches_one_settings_argument_and_the_attempt_row(self):
         from ouro.runtime import claude
@@ -200,14 +219,16 @@ class BackendInterfaceTests(unittest.TestCase):
             claude.execute("CHECKPOINT", "p", "opus", ["Read"], d, 5, None, {}, developer.Settings())
             node._real("CHECKPOINT", "p", "fable", ["Read"], d, 5, None, pinned)
         del node.USAGE[usage:]
-        self.assertEqual(launched(seen[0]), [{"advisorModel": "fable"}], "up on opus is fable")
-        self.assertEqual(launched(seen[1]), [], "up on fable passes no advisor")
+        refuse = {"crossSessionInbound": "refuse"}
+        self.assertEqual(launched(seen[0]), [{**refuse, "advisorModel": "fable"}], "up on opus is fable")
+        self.assertEqual(launched(seen[1]), [refuse], "up on fable passes no advisor")
         self.assertEqual(said[0], "node CHECKPOINT: runtime advisor up: fable is the top tier, so this node has no advisor")
-        self.assertEqual(launched(seen[2]), [{"advisorModel": "sonnet"}], "a role's alias is passed as written")
+        self.assertEqual(launched(seen[2]), [{**refuse, "advisorModel": "sonnet"}], "a role's alias is passed as written")
         build = launched(seen[3])
-        self.assertEqual(len(build), 1, "hooks and the advisor share one --settings argument")
-        self.assertEqual((build[0]["advisorModel"], list(build[0]["hooks"])), ("opus", ["PreToolUse"]))
-        self.assertEqual(launched(seen[4]), [], "no advisor configured: the host's settings decide")
+        self.assertEqual(len(build), 1, "hooks, the advisor and the inbox refusal share one --settings argument")
+        self.assertEqual((build[0]["advisorModel"], list(build[0]["hooks"]), build[0]["crossSessionInbound"]),
+                         ("opus", ["PreToolUse"], "refuse"))
+        self.assertEqual(launched(seen[4]), [refuse], "no advisor configured: the host's settings decide")
         review, top = diagnostics.ATTEMPTS[-2], diagnostics.ATTEMPTS[-1]
         self.assertEqual((review["node"], review["effort"], review["advisor"], review["second_model"]),
                          ("REVIEW", None, "sonnet", True))
@@ -425,7 +446,7 @@ class BackendInterfaceTests(unittest.TestCase):
                 patch.object(process, "run", side_effect=qwen_run), patch.object(sh, "run", side_effect=claude_run):
             follow = node.run_node("FOLLOWUP", "p", cfg.model("triager", "opus"), READ, d, 30, runtime=cfg)
             review = node.run_node("REVIEW", "p", cfg.model("reviewer", "opus"), READ, d, 30, runtime=cfg)
-        self.assertEqual((follow, review["verdict"]), ({"issues": []}, "CLEAN"))
+        self.assertEqual((follow, review["verdict"]), ({"issues": [], "resolved": []}, "CLEAN"))
         self.assertEqual(seen["qwen"][-2:], ["--model", "deepseek-v4-pro"])
         self.assertEqual(seen["claude"][:6], ["claude", "-p", "--output-format", "json", "--model", "opus"])
         self.assertEqual([(r["node"], r["backend"], r["model"]) for r in list(diagnostics.ATTEMPTS)[-2:]],

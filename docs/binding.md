@@ -202,7 +202,10 @@ evidence". macOS coordinators with admitted workers use this route; Windows need
 worker backend and does not gain native Windows Codex command/edit support. Local authority
 and explicit caller-validation handoffs still require native Linux lifecycle accounting.
 A Mac/Windows BUILD may prepare a commit for native-Linux validation. An unsupported
-validation host waits with its selected authority and unresolved commands; the prepared work is kept.
+validation host syncs and pushes the branch to origin, then waits with its selected authority and
+unresolved commands. `ouro run N [--part k] --validate` on a native Linux host makes its worktree
+from `origin/<branch>` and validates that head without building again. The push opens no pull
+request.
 
 To migrate an existing PR, the repository owner declares the check names above in the trusted
 invoking binding and the branch's binding. Verify that those checks execute every selected
@@ -371,7 +374,13 @@ Every Claude Code node launches with `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`: auto-m
 no key turns it back on. Claude Code keys that memory by repository and shares it across
 worktrees, so a node would otherwise read the launching developer's private notes. A ruling about
 a repository goes in its documents; a fact about one host goes in that host's global instructions
-under `~/.claude`, which nodes still load. Interactive sessions keep their memory.
+under `~/.claude`, which nodes still load. Interactive sessions keep their memory. Nodes also
+launch with `crossSessionInbound: "refuse"` in `--settings` and with `SendMessage` and
+`ListAgents` denied (Claude Code 2.1.332), so another local session cannot write into a running
+node's context and the node cannot reach one. A node loads only the built-in tools it is granted
+(`--tools`, by base name: a `Bash(git status *)` grant loads `Bash`) and no MCP server
+(`--strict-mcp-config` with no `--mcp-config`), so the launching developer's plugin and connector
+tools are neither loaded nor sent with each turn.
 
 ```toml
 [review]

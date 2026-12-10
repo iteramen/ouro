@@ -68,6 +68,14 @@ def requests(value, allowed, gates=(), *, inherited=()):
     return value
 
 
+def fresh(answer, allowed):
+    """A fresh BUILD answer's requests and the `gates_run` they leave: a request supersedes that command's
+    `gates_run` entry, which records the attempt the environment blocked."""
+    pending = requests(answer.get("validation_pending", []), allowed)
+    blocked = {p["cmd"] for p in pending}
+    return pending, [g for g in answer.get("gates_run") or [] if isinstance(g, dict) and g.get("cmd") and g["cmd"] not in blocked]
+
+
 def key(head, commands):
     """The state directory's name for a head and its ordered commands: 16 hex digits, since a Windows path
     stops at 260 characters and the worktree's git directory can sit deep under TEMP."""
@@ -236,7 +244,8 @@ def wait_hint(env, n, k, commands):
             'The owner can select ship.validation = "ci" in the trusted invoking and branch bindings, '
             "with ship.validation_checks naming successful exact-head checks. Each command needs an exact gate.run "
             "whose paths select it and whose CI job actually executes it; check names alone add no coverage. "
-            "Genuine local-only gates retain local proof. Otherwise resume the same branch/commit from a native Linux host: "
+            "Genuine local-only gates retain local proof. Otherwise this host pushes the branch to origin before it waits; "
+            "resume that branch and commit from a native Linux host: "
             f"`ouro run {n}{part} --validate`")
 
 

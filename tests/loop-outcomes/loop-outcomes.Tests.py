@@ -1117,6 +1117,19 @@ def follow_up_rows():
           of((d(11), "github-actions", f"**Follow-ups filed**\n\n- {URL}209 (route: idea)" + gap)) == (0, 1, 0))
     check("a comment that says none and carries a gap section reads 0",
           of((d(11), "github-actions", "**Follow-ups filed**\n\nnone" + gap)) == (0, 0, 0))
+    check("the known limits after the entries are not counted: one idea and two limits read 0, 1 and 0",
+          of((d(11), "github-actions", f"**Follow-ups filed**\n\n- {URL}209 (route: idea)\n\nKnown limits, not filed:\n- a line\n- L a.py:1 a claim\n")) == (0, 1, 0))
+    resolved = "\n\nResolved after review:\n- L a.py:1 a claim: resolved by abc1234, 'x' greps at def5678\n\nAnswered resolved and refused, so filed:\n- L b.py:2 b claim: why\n"
+    check("the items answered resolved, admitted and refused, after the entries are not counted: one idea and both sections read 0, 1 and 0",
+          of((d(11), "github-actions", f"**Follow-ups filed**\n\n- {URL}209 (route: idea)" + resolved)) == (0, 1, 0)
+          and of((d(11), "github-actions", f"**Follow-ups filed**\n\n- {URL}209 (route: idea)" + "\n\nAnswered" + resolved.split("\n\nAnswered")[1])) == (0, 1, 0))
+    ruled = ("\n\nRuled out, not filed:\n- line issue (ruling: u)\n- line umbrella (ruling: u)"
+             "\n\nRouted `ruled-out`, refused, so filed:\n- line stranger: it was routed `ruled-out` naming v, not a ruling its review's brief carried\n")
+    check("the items ruled out and the refused `ruled-out` routes after the entries are not counted: none reads 0, one ledger entry reads 0, 0 and 1",
+          of((d(11), "github-actions", "**Follow-ups filed**\n\nnone" + ruled.split("\n\nRouted")[0])) == (0, 0, 0)
+          and of((d(11), "github-actions", "**Follow-ups filed**\n\n- #150 Cleanup: gates (appended) (route: ledger)" + ruled)) == (0, 0, 1)
+          and of((d(11), "github-actions", "**Follow-ups filed**\n\n- #150 Cleanup: gates (appended) (route: ledger)" + "\n\nRouted" + ruled.split("\n\nRouted")[1]))
+          == (0, 0, 1))
     check("a comment from an untrusted author is not counted", of((d(11), "stranger", LISTED)) == (0, 0, 0))
     check("control: the same comment by an approver, in another case, is counted", of((d(11), "Owner", LISTED)) == (2, 0, 1))
     check("the entries after a Not filed line are not counted", of((d(11), "github-actions", PARTIAL)) == (1, 0, 0))

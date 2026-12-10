@@ -93,6 +93,8 @@ REQUEST_CASES = (
     ("ungranted-repeated", "branch", [pend(U), pend(U)], STOP),
     ("fresh-granted", "fresh", [pend(G)], None),
     ("fresh-ungranted", "fresh", [pend(U)], NOT_GRANTED),
+    # An environment-blocked command the node also listed as a failed attempt: the request wins, nothing raises.
+    ("fresh-request-supersedes-failed-gates-run", "fresh", [{**pend(G), "gates_run": [{"cmd": GRANTED, "exit": 1}]}], None),
 )
 
 
@@ -190,7 +192,7 @@ class ValidationTests(unittest.TestCase):
                 try:
                     with patch("ouro.run.say"), patch("ouro.run.argv_for", lambda *a: list(a)):
                         if via == "fresh":
-                            validation.requests(records[0]["validation_pending"], ALLOWED, records[0].get("gates_run") or [])
+                            validation.fresh(records[0], ALLOWED)
                         else:
                             Run.build_facts(run, evidence=False)
                     got = None
@@ -206,6 +208,11 @@ class ValidationTests(unittest.TestCase):
                     self.assertIn(f"The BUILD commit {sha[:7]} requested caller validation of `{cmd}`", comments[0])
         # A DriverError or stop added to the request checks without a row of its own fails here.
         self.assertEqual(sources - {case[3] for case in REQUEST_CASES}, set())
+
+    def test_a_fresh_request_drops_its_commands_gates_run_entry(self):
+        ran = {"cmd": "python3 ran.py", "exit": 0}
+        answer = {"validation_pending": [G], "gates_run": [{"cmd": GRANTED, "exit": 1}, ran]}
+        self.assertEqual(validation.fresh(answer, ALLOWED), ([G], [ran]))
 
     @unittest.skipUnless(os.name == "posix", "kernel platform detection")
     def test_platform_facts_ignore_environment_and_fail_closed(self):
@@ -288,6 +295,9 @@ class ValidationTests(unittest.TestCase):
     def test_driver_refuses_unsupported_validation_before_preflight_dispatch(self):
         from ouro.run import Run
         run, _ = self.driver_fixture()
+        pushed = []
+        run.tree.origin_tip = lambda: ""  # the fixture has no origin: the prepared head is unpublished
+        run.sync_and_push = lambda records: pushed.append(run.tree.head()) or True
         with patch.object(validation, "check_platform", side_effect=sh.DriverError("unsupported platform")), \
                 patch.object(validation, "clean") as clean, \
                 patch.object(validation, "receipt") as receipt, \
@@ -297,12 +307,14 @@ class ValidationTests(unittest.TestCase):
             clean.assert_not_called()
             receipt.assert_not_called()
             lease.assert_not_called()
+        self.assertEqual(pushed, [run.tree.head()], "the unsupported host publishes the prepared head before it waits")
 
 
     def test_driver_nonvalidating_wait_keeps_clean_input_barrier(self):
         from ouro.run import Run
         run, pending = self.driver_fixture(validating=False)
-        with patch.object(validation, "validate", return_value=([], 75)) as validate:
+        with patch.object(validation, "check_platform"), \
+                patch.object(validation, "validate", return_value=([], 75)) as validate:
             self.assertEqual(Run.drive(run, None), 4)
             validate.assert_called_once_with(run.tree, pending, run.wait_hint, reuse=True, execute_missing=False)
         with patch.object(validation, "validate", side_effect=sh.DriverError("dirty inputs")):

@@ -217,6 +217,7 @@ class GateExecutionTests(unittest.TestCase):
         run.select_gates = lambda _: ([(command, {})], [])
         run.tree.origin_tip = lambda: head
         run.checks = lambda *_: "green"
+        run.checks_pending = lambda _: False
         run.flow, run.primary, run.copilot, run.in_lane = "standard", "node", False, False
         run.n, run.k, run.gated = 1, None, set()
         state = {"ready": False}

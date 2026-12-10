@@ -20,6 +20,87 @@ release takes a patch.
 
 ## [UNRELEASED]
 
+## [v1.12.1] - 2026-12-10
+
+- A standing ruling now filters a landing's leftovers. The REVIEW node's brief carries the
+  approvers' `**Ruling**` comments on the issue, its `Part of` umbrella and the area's
+  `Cleanup: <area>` ledger, each with its URL, and REVIEW may route a leftover `ruled-out`
+  naming one of them: the driver files nothing for it and lists it with that URL in the
+  `**Follow-ups filed**` comment. A `ruled-out` naming any other URL is refused, filed as an
+  unrouted item, and the comment lists the refusal.
+- Follow-up filing now stops after one generation. Every issue a landing's follow-up files opens
+  with a `Filed by the follow-up of #<PR>` line. When the issue being landed carries that line, or
+  is a ledger-sweep child, each leftover that would go to the ledger or to an `issue` with no floor
+  reason is filed nowhere. It is listed instead under a new `## Known limits` heading in the pull
+  request body and in the `**Follow-ups filed**` comment. An H or M finding, and an item with a
+  floor reason, still file. REVIEW gains a `limit` route for an edge no input reaches, which used
+  to be a ledger line, and for a below-floor item of a later generation.
+- A checkpoint on Claude Code can now read the bound repository's CI runs and pull request and
+  issue state: its CHECKPOINT node is granted `gh run list`, `gh run view` (with `--log`),
+  `gh pr checks`, `gh pr view` and `gh issue view`, each with exactly one `-R <owner/repo>`, and a
+  PreToolUse hook denies any other call, including `--repo`, a second or another `-R`, a URL or
+  branch argument, a shell operator and `gh api`. On Codex and Qwen Code, whose command nodes
+  have no network, the brief grants no `gh` and says so; preflight is unchanged.
+- A Claude Code node now loads only its granted built-in tools and no MCP server: it launches with
+  `--tools` (the granted tools' base names) and `--strict-mcp-config`, which drops about 20k
+  tokens of unusable tool definitions from every turn. Preflight refuses a Claude Code that
+  lacks either flag, with its "update Claude Code" message.
+- A run no longer ends in exit 1 at the merge decision because marking its pull request ready
+  started a new run at the same head, as a `pull_request` trigger naming `ready_for_review`
+  does. When the head's checks read pending, none failed, after the watch, the run watches them
+  once more before it decides; a check still pending after that keeps the exit 1.
+- An acceptance line of the issue that the run cannot execute and a person proves by hand, such
+  as a bench or GUI smoke, is no longer filed by FOLLOWUP as a new issue. BUILD answers it under
+  a new optional `manual_acceptance` list instead of its residue; the pull request body draws it
+  under `## Manual acceptance`, a fix round or a resume keeps it, and at the merge the driver
+  posts it once on the issue in a `**Manual acceptance**` comment.
+- A residue item no review routed, as under `[ship] review = "external-audit"` where no REVIEW
+  node runs, is now filed as a line on the area's `Cleanup: <area>` ledger instead of its own
+  `needs-triage` issue, and the `**Follow-ups filed**` comment says `ledger`. An unrouted L
+  finding is still filed as an issue.
+- FOLLOWUP no longer files a review finding or residue item that a commit landed on the pull
+  request after its last review already resolved. When the merged head is not the head the last
+  review read, the node is handed those commits and may answer an item `resolved`, naming the
+  commit and a fragment that greps at the merge commit; the driver skips that item and lists it
+  with its evidence under `Resolved after review` in the `**Follow-ups filed**` comment. Codex
+  and Qwen FOLLOWUP nodes now answer each issue's item number, which their schema had left out.
+- A run no longer posts or re-announces `**Ready for merge**` on a pull request GitHub reads as
+  `CONFLICTING` or `DIRTY` against the default branch, on a fresh run or a resume: it syncs the
+  branch and takes it back through the gates, the review and the checks. A pull request GitHub
+  still reads as `UNKNOWN` after five reads is left for the next run, with nothing posted.
+- Triage no longer promotes an issue whose Done when, Deliverable or Acceptance section cites
+  another repository's file as `<repo>:<path>` when no command granted to BUILD names that path.
+  It posts NEEDS-RULING asking how the input is supplied: committed to the repository first, an
+  allowlisted fetch command, or another way the owner names. A citation elsewhere in the body,
+  such as evidence, does not count.
+- Triage no longer promotes an issue whose Done when or Deliverable names a file in backticks,
+  alone or as a word of a command such as `python3 scripts/render.py <tag>`, that is absent from
+  the default branch, that no granted command names and that no gate's `paths` select. It
+  posts NEEDS-RULING asking for an `Acceptance command:` grant, or for a Done when that a person
+  proves by hand. A new file a gate's `paths` select, such as a new test, still promotes.
+- A run on a host that cannot validate (Windows, macOS, WSL) syncs and pushes its branch to
+  origin before it waits for native-Linux validation, so `ouro run N [--part k] --validate` on a
+  native Linux host adopts the prepared commit instead of building again from the default branch.
+  The push opens no pull request.
+- A manual step whose edit a later commit already put on the branch leaves the pull request's
+  `## Manual steps` listing. The record holds it under `manual_applied`, and the merge danger
+  section names it on one line as already on the branch. The merge still waits for a person, and
+  the direct lane still falls back to a pull request for it. A step with no edit, or with edit
+  text the driver cannot match against the head, stays listed.
+- On a checklist, the run's anchor check and triage's dead-anchor preflight skip an anchor line
+  that starts with `Part j:` while box j is ticked, so a landed part's own anchors no longer stop
+  the next part's run as dead anchors. Unticking the box, as a revert does, checks the line again.
+  A dead-anchor stop names the part of each finding on a `Part k:` line.
+- A BUILD answer that lists an environment-blocked command under `validation_pending` and its
+  failed attempt under `gates_run` is committed with the request alone, instead of ending the run
+  with `validation command conflicts with gates_run` and leaving the build uncommitted. The BUILD
+  prompt says to list such a command only under `validation_pending`.
+- Triage reads a checklist part whose `Part k/n of #N` pull request merged onto the default
+  branch with its box still unticked as a landing in flight, not a question for the owner. The
+  node is told and asks no ruling on it, and the `**Triage**` comment names the resume,
+  `ouro run N --part k --pr M`, whose landing ticks the box. A queue that runs only `agent-ready`
+  issues no longer stops on a false `needs-ruling` between the owner's merge and that run.
+
 ## [v1.12.0] - 2026-11-24
 
 - **Consumer contract:** `ship.review_sandbox = true` admits a Qwen Code reviewer on Linux with

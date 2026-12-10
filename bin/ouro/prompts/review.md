@@ -9,8 +9,8 @@ finding with file, line, the triggering input and the wrong outcome.
 
 Answer with one JSON object and nothing after it:
 {"verdict": "CLEAN" or "FINDINGS", "findings": [{"severity": "H|M|L", "file": "", "line": 0,
- "claim": "", "evidence": "", "scope": "", "route": "", "reason": ""}],
- "residue": [{"item": "", "index": 1, "route": "", "reason": ""}], "false_record_sentences": 0, "files_read": ["<path>"], "stop": null}
+ "claim": "", "evidence": "", "scope": "", "route": "", "reason": "", "ruling": ""}],
+ "residue": [{"item": "", "index": 1, "route": "", "reason": "", "ruling": ""}], "false_record_sentences": 0, "files_read": ["<path>"], "stop": null}
 If required acceptance cannot be verified with the available capabilities and genuine validation
 evidence does not cover it, answer `stop` with reason `acceptance unrunnable` and a meaningful
 question naming the required command/proof and execution constraint, instead of inventing a code finding or requesting an
@@ -32,13 +32,19 @@ reported as tied to no item.
   request; the bound is the change's Flow class (contract section 4).
 - `issue`: a discovered bug that is not trivial, or an open decision; filed into the working queue.
 - `idea`: new scope, heavier work that adds capability; filed as its own issue.
-- `ledger`: wording, cosmetics, a list incomplete but not false, an edge no input reaches; one line
-  in the area's cleanup ledger.
+- `ledger`: wording, cosmetics, a list incomplete but not false; one line in the area's cleanup ledger.
+- `ruled-out`: a class of item one of the trusted rulings below already dropped or put out of
+  scope; `ruling` is that ruling's URL, exactly as its heading shows it. The driver files nothing
+  for it. A `ruled-out` naming any other URL, or none, is refused and filed as an item with no route.
+- `limit`: an edge no input reaches, or a below-floor item of a later generation; filed nowhere, listed
+  under `## Known limits` in the pull request body.
 `reason` is empty or one of `own-change` (a defect or gap in what the change adds or changes),
 `data-loss`, `wrong-place`, `breaks-gate`, `misleads-run` (the contract's severity floor) and
 `open-decision`. Only a `fix-now` item with a reason opens the fix-now round; one with none is fixed
 when a round runs and goes to the ledger when none does. The driver files an `issue` with no reason
-as `ledger`, and an item with no route as `issue`. Leave `route` and `reason` empty on H and M findings.
+as `ledger`, an L finding with no route as `issue`, and a residue item with no route as `ledger`. When the
+issue under review is a later generation (a follow-up's or a ledger-sweep child's), it lists each item it would file as
+`ledger`, or as an `issue` with no floor reason, as `limit`. Leave `route` and `reason` empty on H and M findings.
 A change that does not do what the issue's Deliverable asks, as the comments below amend it, is a
 finding at the severity of what it misses, H when it delivers an option the spec rules out; its
 evidence is the Deliverable line and the comment it contradicts, and its `scope` is IN-FIX in
@@ -59,6 +65,10 @@ Release-note paths the range changes (those `repo.release_notes` matches): <<rel
 ## Comments that amend the spec (the newest trusted triage verdict and the trusted comments after it)
 
 <<comments>>
+
+## Trusted rulings (an approver's `**Ruling**` on the issue, its `Part of` umbrella and the area's cleanup ledger)
+
+<<rulings>>
 
 <<part>>## The record (PR body)
 

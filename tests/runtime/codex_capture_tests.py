@@ -42,7 +42,7 @@ class CodexCaptureTests(unittest.TestCase):
         (self.root / "AGENTS.md").write_text("generated-user-context-marker", encoding="utf-8")
         skill = (sh.PLUGIN / "skills/run/SKILL.md").read_bytes().decode("utf-8-sig")
         answer = dict(subject="generated", body="", claims=[], gates_run=[], validation_pending=[],
-                      residue=[], manual=[], door="", blast_radius="", stop=None, replies=[])
+                      residue=[], manual_acceptance=[], manual=[], door="", blast_radius="", stop=None, replies=[])
         def fake(argv, **kwargs):
             extra = [arg for arg in argv if arg.startswith("developer_instructions=")]
             self.assertEqual(len(extra), 1, "edit-capable worker lacks additive developer bootstrap")

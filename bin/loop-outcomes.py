@@ -883,7 +883,10 @@ def follow_ups_of(comments, approvers):
     if not posted:
         return (0, 0, 0)
     head = posted[-1][1].split("\nNot filed", 1)[0]  # the driver's reading, filed_follow_ups in bin/ouro/records.py
-    head = head.split("\nResidue routes not tied to the record:", 1)[0]  # bin/ouro/run.py's gap section lists routes, not entries
+    # bin/ouro/run.py's sections after the entries list routes, items ruled out, known limits and items answered resolved,
+    # not entries
+    head = re.split(r"\n(?:Residue routes not tied to the record|Ruled out, not filed|Routed `ruled-out`, refused, so filed"
+                    r"|Known limits, not filed|Resolved after review|Answered resolved and refused, so filed):", head, maxsplit=1)[0]
     routes = [(m.group(1) if (m := ROUTE_TAG.search(e)) else "ledger" if LEDGER_ENTRY.search(e) else "issue")
               for e in (line[2:] for line in head.splitlines() if line.startswith("- "))]
     return tuple(routes.count(r) for r in ("issue", "idea", "ledger"))

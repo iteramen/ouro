@@ -37,6 +37,7 @@ from qwen_tests import QwenTests  # noqa: E402,F401 -- imported for unittest dis
 from review_sandbox_tests import ReviewSandboxTests  # noqa: E402,F401 -- imported for unittest discovery
 from probe_credentials_tests import ProbeCredentialTests  # noqa: E402,F401 -- imported for unittest discovery
 from qwen_sandbox_boundary_tests import QwenSandboxBoundaryTests  # noqa: E402,F401 -- imported for unittest discovery
+from checkpoint_gh_tests import CheckpointGhTests  # noqa: E402,F401 -- imported for unittest discovery
 from owned_children import reap_fixture_children
 
 

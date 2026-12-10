@@ -243,8 +243,8 @@ code: 0 is landed, or waiting on a person or on running checks; 1 a driver error
 before any branch on a fresh run, with a `**Stop:**` comment on the issue when a dead anchor, an
 untrusted spec edit or a missing trusted `**Triage**` comment refused it; 3 stopped: a ruling,
 the fix-round cap, a gate nothing can run, a sync conflict, or, under `triage`, a shape-gate
-demotion; 4 waiting on the caller: pending validation that only `run N --validate`, or a native
-Linux host, clears, so re-running the same command does not. A session that follows the protocol by hand is held to the same marks by the gates.
+demotion; 4 waiting on the caller: pending validation that only `run N --validate` on a native Linux
+host, or the owner's opt-in to `ship.validation = "ci"`, clears, so re-running the same command does not. A session that follows the protocol by hand is held to the same marks by the gates.
 
 ## The issue discipline
 
@@ -298,7 +298,8 @@ the class; it never loosens it.
 `.agents/` and `.aws/` at the worktree root are protected by the Codex bridge; `.git/` remains
 driver-owned. Configuration files inside ordinary test fixtures remain editable.
 Triage names such paths with a `Manual: <path>` line, the build returns the edit it would make,
-the pull request lists the steps, and a run with manual steps never merges itself.
+the pull request lists the steps whose edit is not yet on the branch, and names each one that is
+as already on the branch. A run with manual steps never merges itself, applied ones included.
 
 ## What a run posts
 
@@ -307,7 +308,11 @@ On the issue: the `**Triage**` verdict from `triage`, and a `**Stop:** <reason>`
 anchor`, `gate uncovered`). On the pull request: a draft opened with the record (merge danger,
 the manual steps, what changed, the `Review:` line, the verification), a `**Review** round <k>`
 comment per review pass, and at the end either `**Landed unattended**` or `**Ready for merge**`
-with the manual steps first, the checks, the review line and the class. The driver also reads an
+with the manual steps first, the checks, the review line and the class. `**Ready for merge**` is
+posted, and re-announced on a resume, only while GitHub reads the pull request as merging cleanly
+into the default branch: a `CONFLICTING` or `DIRTY` one is synced and goes back through the gates,
+the review and the checks (a sync that conflicts takes the path any sync's conflict takes), and one still
+read `UNKNOWN` after a few reads is left for the next run. The driver also reads an
 approver's `**Ruling**` comment there: it ends the fix rounds for the review record it follows. The issue closes through
 the squash message's `Fixes #N`. No outcome
 line is written: `bin/loop-outcomes.py` reads the outcome from that record. The record also keeps

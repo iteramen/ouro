@@ -238,14 +238,23 @@ responsible for its foreground run through its reported outcome.
   lines of a checklist deliverable start with `Part k:`. The issue stays open until its last part
   lands, and the checklist carries the progress: the landing session ticks each part's box after
   its merge, the last included, and whoever reverts a part's pull request unticks it in the same
-  step. SPLIT stays for a task that is two tasks.
+  step. A part merged with its box unticked, such as one the owner merged on GitHub, is a landing
+  in flight, not a ruling: before its node grades the issue, triage finds each unticked part whose
+  merged pull request carries that part's `Part k/n of #N` line on its own line and whose merge
+  commit is an ancestor of `origin/<default>`. It tells the node, which asks no ruling on that
+  state, and its comment names the resume, `ouro run N --part k --pr M`, whose landing ticks the
+  box. Triage leaves the box unticked. SPLIT stays for a task that is two tasks.
 - **A harness configuration path is a manual step** (.claude, .codex, .agents and .aws), since the harness refuses the build node an edit
   there. When BUILD runs on Qwen Code, .qwen joins the list: a `.qwen/` path appears as a refused
   write at BUILD, and triage does not plan it. On a promotion the triage node names each such path the change edits among the body's
   backticked ones, never under `.claude/worktrees/`, and triage writes a `Manual: <path>` line
   for it; a checklist part takes the lines its own text names. The builder returns the edit it
-  would make, the pull request lists the steps, the union over the branch's commits, and waits
-  for a person to apply them and merge, whatever the policy; a denied protected configuration
+  would make, the pull request lists the steps, the union over the branch's commits less each
+  step whose edit is already in the branch's head (a denied edit's new text is there and its old
+  text is not, a denied write's content is the file, a deleted file is gone, a diff of that file alone
+  applies only in reverse), and waits for a person to apply them and merge, whatever the policy. A step already on
+  the branch keeps one line in the record's merge danger, and the merge still waits for a person;
+  a step with no edit, or with edit text that matches the head in none of those ways, stays listed. A denied protected configuration
   path joins the list, with its proposed edit retained across filesystem aliases. These names
   refer to configuration at the worktree root; nested test fixtures remain ordinary content.
   A direct-lane build with a step takes the pull request path.
@@ -256,7 +265,11 @@ responsible for its foreground run through its reported outcome.
   `agent-ready` issue starts by re-verifying every anchor: a dead anchor line under the body's
   `Anchors` heading whose fragments all grep in exactly one other tracked file of the same suffix
   is re-pointed at it, the body edited and its `Anchors @` stamp set to the tip; every other dead
-  anchor stops that issue's run. Triage rewrites no anchor fragment: for a
+  anchor stops that issue's run. On a checklist, an anchor line that starts with `Part j:` (after
+  its list marker, bold or not) is skipped, at verify and at triage, while box j is ticked: that
+  part's merge rewrote what it cites, and a revert that unticks the box brings the line back into
+  the check. A dead-anchor stop names, for each finding on a `Part k:` line, part k. Triage
+  rewrites no anchor fragment: for a
   dead line whose file is still tracked, its `needs-ruling` question carries the full replacement
   anchor line, posted only when every quoted fragment on it greps in that file at the tip, and
   otherwise says no replacement was found; whoever answers the question applies the line. A
@@ -313,19 +326,33 @@ responsible for its foreground run through its reported outcome.
   BUILD node's residue. A residue item that opens with `Part <k>/<n> of #<N>`, where `#<N>` is the
   issue being run and `<k>` another of its parts, is none: that part's checklist box holds the work,
   so the driver drops the item from the BUILD record, with one line naming it, before anything
-  routes or files it. The REVIEW node routes each leftover `fix-now` (a defect or gap in the change, or
+  routes or files it. A manual acceptance is none either: an acceptance line of the issue the run
+  cannot execute and a person proves by hand, which BUILD answers under `manual_acceptance`, never
+  in its residue. The record draws it under `## Manual acceptance`, the driver posts it once on the
+  issue at the merge in a `**Manual acceptance**` comment, and nothing routes or files it. The REVIEW node routes each leftover `fix-now` (a defect or gap in the change, or
   a trivial bug next to it, that needs no decision: fixed in the pull request, §7), `issue` (a
   discovered bug that is not trivial, or an open decision), `idea` (new scope, heavier work
-  that adds capability: its own issue) or `ledger`, and gives it a `reason`: empty, `own-change` (a defect or gap in
+  that adds capability: its own issue), `ledger`, `limit` (below) or `ruled-out` (a class a trusted
+  ruling already dropped: nothing filed, below), and gives it a `reason`: empty, `own-change` (a defect or gap in
   what the change adds or changes), `open-decision`, or the floor's `data-loss`, `wrong-place`,
   `breaks-gate` or `misleads-run`. The floor: an issue of its own only if it can lose data, post
   to or delete from the wrong place, break a gate, or mislead an unattended run, so the driver files
   an `issue` with no reason as `ledger`, and says so. A residue item's route is tied to it by its
   position in the record's `## Follow-up` list, which the REVIEW answer names, so a reworded entry
-  keeps its route. An item with no route is filed as an `issue`; the run says that, and the
+  keeps its route. An item with no route is filed as an `issue` when it is an L finding and as
+  `ledger` when it is a residue item, which carries no severity; the run says that, and the
   `**Follow-ups filed**` comment lists it, beside each route whose position names no item or
-  repeats an earlier one. Everything else — wording, cosmetics, a list incomplete but not false, an
-  edge no input reaches — is `ledger`: one line into the area's **cleanup issue**, titled
+  repeats an earlier one. An edge no input reaches is `limit`: the driver files nothing for it and
+  lists it under `## Known limits`, which the record draws in the pull request body from the
+  review's routes before the merge, and in the `**Follow-ups filed**` comment. **The generation
+  cap:** when the issue being landed is a later generation — a follow-up, whose body carries the
+  `Filed by the follow-up of #<PR>` line the driver writes into every issue a follow-up files, or
+  a ledger-sweep child, whose body has its `Part of #N` line and whose title holds `sweep` and
+  `ledger line` — the driver lists as `limit` each leftover it would file as `ledger` or as an
+  `issue` with no floor reason (an `open-decision` or `own-change` one included), and the run and
+  that comment say so. An H or M finding, and an item with a floor reason, file as on a first
+  generation. Everything else — wording, cosmetics, a list incomplete but not false — is
+  `ledger`: one line into the area's **cleanup issue**, titled
   `Cleanup: <area>` with the area spelled as `[labels].area` declares it, or `Cleanup` where a
   repo declares no area. It is found by exact title in any state — an open match wins, a
   closed-only match is reopened rather than duplicated, and none means it is filed — and carries
@@ -351,7 +378,23 @@ responsible for its foreground run through its reported outcome.
   re-triage resumes it and files no child twice: an open issue the bot or an approver filed whose
   body starts with that `Part of #N` line stands for the ledger comments it copies that are newer
   than the newest sweep mark, no new child covers them, and the sweep mark names it and the same
-  command triages it.
+  command triages it. A leftover that a commit after the last review resolved is not filed: when
+  the merged pull request's head is not the head its last review record read, the FOLLOW-UP node
+  is handed the commits that landed after that one and may answer an item `resolved`, naming one
+  of them and a one-line fragment that greps at the merge commit. The driver then files no such
+  item and lists it, with that evidence, under `Resolved after review` in the `**Follow-ups filed**`
+  comment. It refuses a `resolved` answer on an unmoved head, or one that names no such commit or
+  a fragment that does not grep there; it files that item, and the comment lists the refusal. The
+  first `resolved` answer naming an item decides it, and a comment a resume posts lists these again.
+  A leftover of a class a standing ruling already dropped or put out of scope is routed
+  `ruled-out`, naming that ruling's comment URL. The REVIEW node's brief carries the trusted
+  rulings, each with its URL: the comments whose first line, trimmed, starts with `**Ruling**`,
+  posted by a login in `[owner].ruling_approvers`, on the issue being landed, on the umbrella its
+  body's `Part of #N` line names, and on the open cleanup ledger of each of the run's areas
+  (`Cleanup` where it carries none). The review record keeps the URLs its brief carried. The
+  driver files nothing for a `ruled-out` item whose URL is one of those and lists it, with that
+  URL, under `Ruled out, not filed` in the `**Follow-ups filed**` comment; it refuses one naming
+  any other URL, or none, files it as an item with no route, and the comment lists the refusal.
 
 ### A deliverable may be a finding — `checkpoint`
 
@@ -360,8 +403,13 @@ Most issues resolve into a diff; some resolve into an answer. An issue whose blo
 `agent-ready`, as `trivial` does). Its deliverable is a reviewable analysis — a map, an
 inventory, a diagnosis, a recommendation — posted as a comment on the issue. `ouro run N` grants
 the read tools plus BUILD's issue Acceptance commands and selected gates, listed in the brief.
-With any command granted, the node runs in a fresh detached worktree of the default branch with
-`repo.setup` applied; without commands it reads the main checkout. It creates no branch, PR or
+On Claude Code it also grants read-only `gh` on the bound repository: `gh run list`, `gh run view`
+(with `--log`), `gh pr checks`, `gh pr view` and `gh issue view`, each with exactly one
+`-R <owner/repo>` the driver fixes; a PreToolUse hook refuses `--repo`, a second or another `-R`, a
+URL or branch argument, `gh api` and every other verb. A Codex or Qwen Code node's commands have
+no network, so its brief grants no `gh` and says so. With any command granted, the node runs in a
+fresh detached worktree of the default branch with `repo.setup` applied; without commands it
+reads the main checkout. It creates no branch, PR or
 commit: any worktree changes are reported in the finding, and the worktree is removed after
 posting, or on a stop or error. A trusted finding newer than the newest trusted `**Triage**`
 makes a re-run refuse. Same anchoring discipline as any other issue, and
@@ -602,8 +650,8 @@ checks locally; a direct PR vehicle uses the same structural obligations with th
 declared authority. Read-only checkpoints require no BUILD proof.
 
 BUILD may report optional `validation_pending` records `{cmd, reason}` for approved commands
-its environment cannot execute. A fresh answer cannot list a command in both `gates_run` and
-`validation_pending`. Caller obligations persist across changed heads and worker executions;
+its environment cannot execute. In a fresh answer that lists a command in both `gates_run` and
+`validation_pending`, the request supersedes the `gates_run` entry, which the commit's record drops. Caller obligations persist across changed heads and worker executions;
 history may hold both for a command only when an earlier branch record holds a valid request.
 CI-covered requests use the named exact-head CI checks; a request for a gate the checks run whose
 paths the diff does not touch waits on nothing, since nothing requires that gate; other requests
@@ -648,7 +696,10 @@ never resume automatically.
   that only prints anything else is a notice that another workflow runs the gate in CI. Such a
   notice adds no local BUILD execution obligation by itself. The draft PR opens before CI
   validation and review, including express. Under local validation it opens at the first push under standard and full, and at
-  convergence under express, the point where the driver has the diff converged. In local mode the brief
+  convergence under express, the point where the driver has the diff converged. A host that
+  cannot validate pushes the branch before its validation wait, under every flow and either
+  validation mode, and that push opens no pull request ([binding](binding.md) "Validation
+  authority"). In local mode the brief
   names the change's own acceptance run (its red-then-green test, or the command the issue
   names, even when that command is a gate the checks also run), the selected gates the checks
   do not run at all or run only to print a skip, and each selected gate with paths the checks
@@ -697,6 +748,16 @@ never resume automatically.
   required acceptance stops as `acceptance unrunnable` before committing or spending a fix round.
   Triage applies the same check: a field it would declare that the run refuses is posted as prose,
   not a grant, and a body whose acceptance the run refuses gets NEEDS-RULING, not PROMOTE.
+  So does a body whose Done when, Deliverable or Acceptance section holds a `<repo>:<path>`
+  citation (§3) whose path no command granted to BUILD names, a gate's or a runner prefix's
+  included: its question asks the owner how the input is supplied. A citation elsewhere in the
+  body, such as evidence, does not count, and neither does a local clone on the triaging host.
+  So does a body whose Done when or Deliverable names a local file in backticks, as the whole
+  span or as a word of a command span, that is absent at `origin/<default>`, that no granted
+  command names and that no gate's `paths` select, matched by git's pathspec as gate selection
+  matches: its question asks for an `Acceptance command:` grant, or for a Done when that a
+  person proves by hand. A gate with no `paths` selects no such file: running on every diff does
+  not show that it runs the new one.
   BUILD and REVIEW can return that explicit stop with the missing command/proof and a meaningful
   question; an observed refusal of a required command has the same disposition.
   The configured external reader is read-only. It receives the required acceptance and
@@ -847,7 +908,7 @@ these rules. The guards the plugin ships are listed in `hooks/README.md`.
   round is not fixed in this change: it is answered on its thread and goes where the severity
   floor (§3) sends it.
   The REVIEW node routes every leftover, each L finding and each residue item of the PR record,
-  `fix-now`, `issue`, `idea` or `ledger`, with a reason (§3). It is `fix-now` when the defect or
+  `fix-now`, `issue`, `idea`, `ledger`, `limit` or `ruled-out`, with a reason (§3). It is `fix-now` when the defect or
   gap is in what this change adds or changes (its own lines, a test it lacks for its own code, a
   doc, skill or changelog sentence it made false), or is a trivial bug found next to it, even in
   a file the change does not touch, and the fix needs no decision. When the standing verdict is
@@ -865,11 +926,14 @@ these rules. The guards the plugin ships are listed in `hooks/README.md`.
   any new leftover go to the FOLLOW-UP node, with no second fix-now round, and so do the other
   routes' items of the record the round answered; a new H or M finding blocks, through the
   ordinary fix rounds. The FOLLOW-UP node is handed each item with the route it is filed under:
-  the review's, except that an `issue` with no reason is `ledger`, an item with no route is
-  `issue`, and a `fix-now` item no round fixed is `issue` with a reason and `ledger` without one.
+  the review's, except that an `issue` with no reason is `ledger`, an L finding with no route is
+  `issue` and a residue item with no route `ledger`, and a `fix-now` item no round fixed is
+  `issue` with a reason and `ledger` without one; on a later generation the cap (§3) makes a
+  below-floor one `limit`. A `limit` item is not handed to it: the driver lists it as a known limit.
   The node writes each item's title and body and decides nothing else: the driver files every
   item it was handed under that route, whatever the node answers, and with the item's own text
-  where the node wrote none. An `issue` is filed with `needs-triage`, an `idea` as its own issue
+  where the node wrote none, except an item a commit after the last review resolved, which the
+  driver admits only with that commit and a fragment that greps at the merge commit (§3). An `issue` is filed with `needs-triage`, an `idea` as its own issue
   with the `idea` state label and no other, and a `ledger` item as one line on the area's cleanup
   issue (§3); the `**Follow-ups filed**` comment names each entry's route.
   An approver's `**Ruling**` comment on the pull request (first line, trimmed) ends the fix
@@ -993,6 +1057,9 @@ a schedule or an event. Specifically:
   whichever of `trivial` and `checkpoint` the issue carries, and posting the finding or the
   narrowed question on the issue in the same run as a stop comment (§4). That demotion is a
   stop that hands the issue back to a human: it never promotes, merges, closes or edits code.
+- A **checkpoint** node's one GitHub grant, on Claude Code alone, is the read-only `gh` calls on
+  the bound repository that §3 lists; the node writes nothing to the tracker, and the driver posts
+  its finding.
 
 ## 10. The bottleneck
 

@@ -48,11 +48,23 @@ guidance, add a whole-line `Acceptance command:` field in `comment`, followed by
 backticks; do not invent commands, duplicate existing issue/binding grants, or grant historical
 or negative examples. On a checklist, a command only part k's diff selects is declared
 `Acceptance command (part k):`, so the other parts' runs are not held to it.
+Before PROMOTE, check every Done when line against the binding's gates and the grants below: a
+gate proves only what its command checks, not every line beside it. A line that names running
+something no gate or grant runs (a new script, a second run, a test the change adds that no
+gate's `paths` select) needs that field; without a supported command, ask instead (NEEDS-RULING)
+for the grant, or for a Done when a person proves by hand. The driver holds a PROMOTE whose Done
+when or Deliverable names, in backticks, a file absent from the default branch that no granted
+command names and no gate's `paths` select.
 
 The commands the issue's body grants BUILD, as the driver reads them: <<grants>>.
 A command not on that list is not granted, whatever section of the body holds it. An
 `Acceptance command:` field in an earlier comment, an earlier triage's included, stops counting
 once this verdict posts: to keep it, your `comment` declares it again.
+A `<repo>:<path>` citation of another repository in the Done when, Deliverable or Acceptance
+section is an input BUILD cannot fetch unless a granted command names its path: ask the owner how
+it is supplied (committed to this repository first, an allowlisted fetch command, or another way
+they name) rather than promote. A local clone on the host you triage from does not count: the run
+may start elsewhere.
 
 ## The issue (#<<number>>): <<title>>
 
@@ -69,6 +81,17 @@ once this verdict posts: to keep it, your `comment` declares it again.
 A squash merge never makes a branch commit an ancestor of the default branch. Whether a merged
 one landed is `git merge-base --is-ancestor <merge commit> origin/<default>`, which the driver ran
 for each above; never judge landing by a branch commit the body cites. <<behind>>
+
+## Checklist parts whose landing is in flight
+
+<<landing>>
+
+The driver lists here each unticked part whose merged pull request carries its own `Part k/m of
+#N` line and whose merge commit is on the default branch. That part has landed, and the run the
+line names ticks its box (contract section 3), so its unticked box is no question for the owner:
+never rest a NEEDS-RULING, or any verdict the rest of the issue does not earn, on it, never ask
+the owner to tick the box, and grade the issue as if that part were done. The driver appends the
+line to your comment.
 
 ## Closed issues and pull requests that may be the same work
 

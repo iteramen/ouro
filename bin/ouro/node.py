@@ -33,7 +33,7 @@ SCHEMAS = {
         "comment": {"type": "string"}, "question": {"type": "string"}}},
     "BUILD": {"type": "object", "properties": {
         "subject": {"type": "string"}, "body": {"type": "string"}, "claims": {"type": "array"},
-        "gates_run": {"type": "array"}, "residue": {"type": "array"}, "stop": {"type": "object"}, "manual": {"type": "array"},
+        "gates_run": {"type": "array"}, "residue": {"type": "array"}, "manual_acceptance": {"type": "array"}, "stop": {"type": "object"}, "manual": {"type": "array"},
         "validation_pending": {"type": "array", "items": {"type": "object", "required": ["cmd", "reason"], "additionalProperties": False,
             "properties": {"cmd": {"type": "string"}, "reason": {"type": "string"}}}},
         "replies": {"type": "array"}, "door": {"type": "string"}, "blast_radius": {"type": "string"}}},
@@ -42,7 +42,7 @@ SCHEMAS = {
         "false_record_sentences": {"type": ["integer", "string"]}, "files_read": {"type": "array"},
         "stop": {"type": ["object", "null"], "properties": {"reason": {"type": "string"}, "question": {"type": "string"}}}}},
     "CHECKPOINT": {"type": "object", "properties": {"finding": {"type": "string"}, "stop": {"type": "object"}}},
-    "FOLLOWUP": {"type": "object", "required": ["issues"], "properties": {"issues": {"type": "array"}}},
+    "FOLLOWUP": {"type": "object", "required": ["issues"], "properties": {"issues": {"type": "array"}, "resolved": {"type": "array"}}},
 }
 
 
@@ -96,7 +96,7 @@ def _stub(name, prompt, cwd, directory, tools, denied, model, backend="claude", 
     for rel, content in (ans.pop("writes", None) or {}).items():
         target = Path(cwd) / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(content.encode("utf-8"))
+        target.unlink() if content is None else target.write_bytes(content.encode("utf-8"))  # None deletes, as a Case's files do
     from . import execution, validation
     calls = []
     for command in commands:

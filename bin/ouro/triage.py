@@ -1,11 +1,13 @@
 """`triage N`: the TRIAGE node grades the issue; the driver posts the verdict and moves the labels."""
 import json
 import re
+import tempfile
+from pathlib import Path
 
 from . import briefs, developer, node, sh
-from .acceptance import acceptance_commands, acceptance_declarations, acceptance_problems, declared_source, empty_list, runners
+from .acceptance import acceptance_commands, acceptance_declarations, acceptance_problems, declared_source, empty_list, fenced, runners
 from .ledger import file_children, is_ledger, ledger_note, print_children
-from .records import REPO_POLICY, body_line, parse_parts, restamped, ship_policy
+from .records import REPO_POLICY, body_line, parse_parts, part_named, part_pr_line, restamped, ship_policy
 from .related import closing_prs, duplicate_question, graphql_issue, on_default, pr_line, related_work
 from .run import Run
 from .sh import DriverError, argv_for, say
@@ -69,6 +71,70 @@ def size_problem(body):
     return None
 
 
+CITATION = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*):(?![/\\])(\S+)")  # contract section 3's `<repo>:<path>`, the anchor gate's repo segment
+INPUT_SECTION = re.compile(r"(?i)\b(done[ -]when|deliverables?|acceptance)\b")
+OUTCOME_SECTION = re.compile(r"(?i)\b(done[ -]when|deliverables?)\b")
+
+
+def section_text(body, heading):
+    """The text of the body's sections whose `##`/`###` heading `heading` finds, fenced lines aside."""
+    held, level, text = False, 0, []
+    lines = body.splitlines()
+    for inside, line in zip(fenced(lines), lines):
+        h = None if inside else re.match(r"(#{2,3})\s+(.*)", line)
+        if h and (not held or len(h.group(1)) <= level):
+            held, level = bool(heading.search(h.group(2))), len(h.group(1))
+        elif held:
+            text.append(line)
+    return "\n".join(text)
+
+
+def file_like(path, granted):
+    """Whether `path` reads as a file (a separator and a suffix) that no granted command names."""
+    return bool(path and re.search(r"[/\\]", path) and re.search(r"\.[A-Za-z0-9]{1,7}$", path) and not any(path in cmd for cmd in granted))
+
+
+def foreign_inputs(body, granted):
+    """The `<repo>:<path>` citations the body's Done when, Deliverable and Acceptance sections hold whose path no granted command
+    names: inputs from another repository that BUILD has no way to fetch. A citation elsewhere, such as evidence, is no input."""
+    found = []
+    for span in re.findall(r"`([^`\s]+)`", section_text(body, INPUT_SECTION)):
+        m = CITATION.fullmatch(span)
+        if m and file_like(re.split(r"[:#]", m.group(2))[0], granted):
+            found.append(span)
+    return list(dict.fromkeys(found))
+
+
+def unproved_files(env, body, granted):
+    """The local paths the body's Done when and Deliverable sections name in backticks, as the whole span or as a word of a command
+    span, that are absent at origin/<default>, that no granted command names and that no [[gate]]'s `paths` select: a new file
+    nothing BUILD may run would exercise. A whole-span path the anchor gate already refuses; a word of a command span it skips.
+    Selection is git's own pathspec match, as the gate selector's diff reads it, against a scratch index holding the candidates."""
+    present = set(env.git("ls-tree", "-r", "-z", "--name-only", f"origin/{env.default}").out.split("\0"))
+    wanted = []
+    for span in re.findall(r"`([^`\n]+)`", section_text(body, OUTCOME_SECTION)):
+        for token in span.split():
+            path = re.split(r"[:#]", token.strip("'\""))[0].replace("\\", "/")
+            if (not CITATION.fullmatch(token) and file_like(path, granted) and path not in present and ".." not in path
+                    and not re.search(r"[*?\[$%<>~]", path) and not path.startswith("-") and not {"", "."} & set(path.split("/"))):
+                wanted.append(path)
+    wanted = list(dict.fromkeys(wanted))
+    gates = [g["paths"] for g in env.data.get("gate", []) if g.get("paths")]
+    if not wanted or not gates:
+        return wanted
+    with tempfile.TemporaryDirectory(prefix="ouro-triage-") as scratch:
+        index = {"GIT_INDEX_FILE": str(Path(scratch) / "index")}
+        def git(*args, text=None):
+            r = env.run([sh.which("git"), "-c", "core.quotepath=false", *args], cwd=env.main, env=index, input_text=text)
+            if r.code:
+                raise DriverError(f"git {' '.join(args)} failed (exit {r.code}): {r.text}")
+            return r.out
+        blob = git("hash-object", "-t", "blob", "--stdin", text="").strip()
+        git("update-index", "--add", "-z", "--index-info", text="".join(f"100644 {blob}\t{p}\0" for p in wanted))
+        selected = {p for paths in gates for p in git("ls-files", "-z", "--", *paths).split("\0")}
+    return [p for p in wanted if p not in selected]
+
+
 def with_manual(body, wanted):
     """(body, paths): a `Manual: <path>` line for each .claude/ path the node named among the body's backticked ones; the build node cannot edit there."""
     paths = []
@@ -128,13 +194,31 @@ def file_list(files, cap=3000):
     return out if len(files) <= cap else out + f"\n({len(files) - cap} more tracked files are not listed; the anchor gate above read them all)"
 
 
-def referencing_prs(env, n):
+def naming_prs(env, n):
+    """The pull requests a search for the issue's number in their title or body finds, any state."""
+    return env.gh_json("pr", "list", "--state", "all", "--search", f"{n} in:title,body", "--limit", "50",
+                       "--json", "number,title,body,state,mergeCommit")
+
+
+def referencing_prs(env, n, prs):
     """The brief's lines for the pull requests that name the issue, each with its state and merge commit."""
-    prs = env.gh_json("pr", "list", "--state", "all", "--search", f"{n} in:title,body", "--limit", "50",
-                      "--json", "number,title,body,state,mergeCommit")
     ref = re.compile(rf"(?<![\w/])#{n}\b")
     lines = [f"- {pr_line(env, p)}: {p['title']}" for p in prs if ref.search(f"{p.get('title') or ''}\n{p.get('body') or ''}")]
     return "\n".join(lines) or "(none)"
+
+
+def landings_in_flight(env, n, body, prs):
+    """A line for each unticked checklist part whose merged pull request carries its own `Part k/m of #n` line and has its merge
+    commit on the fetched default branch: that part has landed, and the run that resumes it ticks its box (contract section 3)."""
+    lines = []
+    for k, done, _ in parse_parts(body):
+        line = part_pr_line(n, k)
+        hit = None if done else next(((p["number"], sha) for p in prs if p.get("state") == "MERGED" and line.search(p.get("body") or "")
+                                      and (sha := (p.get("mergeCommit") or {}).get("oid")) and on_default(env, sha) == "yes"), None)
+        if hit:
+            lines.append(f"Landing in flight: part {k}'s pull request #{hit[0]} is merged, and its merge commit {hit[1]} is an ancestor of "
+                         f"origin/{env.default}; its box stays the landing session's to tick. Resume it with `ouro run {n} --part {k} --pr {hit[0]}`.")
+    return lines
 
 
 def behind_note(env):
@@ -309,11 +393,13 @@ def graded(env, n, dry, asked=None):
     behind = behind_note(env)  # fetches origin: the ancestry checks below and the anchor gate read the fetched ref
     posted = body
     body, trigger_note = fired_trigger(env, posted)  # contract section 4: a fired single-issue trigger is cleared before grading
-    trigger_text = f"\n{trigger_note}\n" if trigger_note else ""
+    prs = naming_prs(env, n)
+    landing = landings_in_flight(env, n, body, prs)  # contract section 3: the box is the resumed landing's to tick, never a ruling
+    trigger_text = "".join(f"\n{x}\n" for x in [trigger_note, *landing] if x)
     anchors = env.dead_anchors(body, f"origin/{env.default}", need_one=True)
     candidates = {}
     prompt = briefs.render("triage", number=n, title=i["title"], body=body, comments=comments, ledger=ledger_note(env, i),
-                           prs=referencing_prs(env, n), related=related_work(env, n, i["title"], body, i.get("createdAt"), candidates), behind=behind,
+                           prs=referencing_prs(env, n, prs), landing="\n".join(f"- {x}" for x in landing) or "(none)", related=related_work(env, n, i["title"], body, i.get("createdAt"), candidates), behind=behind,
                            grants=", ".join(f"`{cmd}`" for cmd in acceptance_commands(body, prefixes)) or "none, the body grants no command",
                            labels=json.dumps({**sets, "state": list(STATE_LABELS)}), issue_labels=", ".join(labels + ([f"{native} (its issue type)"] if native else [])) or "(none)", trusted=", ".join(sorted(env.trusted())),
                            authority="\n".join(f"- {p}" for p in env.lookup("authority.local", [])) or "(none declared)",
@@ -364,6 +450,10 @@ def graded(env, n, dry, asked=None):
     if dead and (moved := restamped(env, body, dead)) != body and not env.dead_anchors(moved, f"origin/{env.default}"):
         dead = []  # the run re-points these lines at the file their fragments moved to, as it reads them
     preflight_failed = False
+    ans["comment"], turned = ungranted_declarations(str(ans.get("comment") or ""), body, acceptance_callers(env), prefixes)
+    if turned:
+        say("acceptance fields the run would refuse, kept as prose: " + ", ".join(f"`{cmd}`" for cmd in turned))
+    granted = acceptance_commands(body, prefixes) + acceptance_declarations(ans["comment"]) + acceptance_callers(env) + list(prefixes)
     if problem:  # the shape gate would demote the promotion for its labels: ask first, and post once
         preflight_failed = True
         verdict = "NEEDS-RULING"
@@ -377,7 +467,7 @@ def graded(env, n, dry, asked=None):
     elif dead and verdict in ("PROMOTE", "CHECKPOINT") and size != "L":  # the run would stop on a dead anchor: ask first, and post once
         preflight_failed = True
         verdict = "NEEDS-RULING"
-        ans["question"] = ("The anchor gate finds:\n\n" + "\n".join(f"- {a}" for a in dead) + "\n\nThe run stops on a dead anchor; fix the "
+        ans["question"] = ("The anchor gate finds:\n\n" + "\n".join(f"- {a}" for a in part_named(body, dead)) + "\n\nThe run stops on a dead anchor; fix the "
                            "anchors, then run triage again." + (f"\n\n{ans['question']}" if ans.get("question") else ""))
     elif verdict == "PROMOTE" and (unrunnable := acceptance_problems(body, acceptance_callers(env), prefixes)):  # the run stops on these
         preflight_failed = True
@@ -385,11 +475,24 @@ def graded(env, n, dry, asked=None):
         ans["question"] = ("The run refuses the body's acceptance as written:\n\n" + "\n".join(f"- {p}" for p in unrunnable)
                            + "\n\nName a single exact runner command without shell operators or environment prefixes, or state the "
                              "check as prose, then run triage again." + (f"\n\n{ans['question']}" if ans.get("question") else ""))
+    elif verdict == "PROMOTE" and (foreign := foreign_inputs(body, granted)):  # BUILD stops on an input it cannot fetch
+        preflight_failed = True
+        verdict = "NEEDS-RULING"
+        ans["question"] = ("The Done when, Deliverable or Acceptance section cites another repository's file, and no command granted to "
+                           "BUILD names it:\n\n" + "\n".join(f"- `{c}`" for c in foreign) + "\n\nHow is the input supplied: committed to "
+                           "this repository first, an allowlisted fetch command (an `Acceptance command:` or a `ship.acceptance_runners` "
+                           "grant), or another way you name? A local clone on the triaging host does not count, since the run may start "
+                           "elsewhere; a checkout the binding declares is a possible future option, not one today. Then run triage again."
+                           + (f"\n\n{ans['question']}" if ans.get("question") else ""))
+    elif verdict == "PROMOTE" and (unproved := unproved_files(env, body, granted)):  # BUILD stops: nothing it may run proves these
+        preflight_failed = True
+        verdict = "NEEDS-RULING"
+        ans["question"] = ("The Done when or Deliverable names a file absent from the default branch that no granted command names and "
+                           "no gate's `paths` select:\n\n" + "\n".join(f"- `{p}`" for p in unproved) + "\n\nBUILD has no command that "
+                           "would run it. Grant one with an `Acceptance command:` field, or restate the Done when as a check a person "
+                           "proves by hand, then run triage again." + (f"\n\n{ans['question']}" if ans.get("question") else ""))
     if verdict == "NEEDS-RULING" and (note := replacement_note(env, dead, ans.get("replacements"))):
         ans["question"] = (f"{ans['question']}\n\n" if ans.get("question") else "") + note
-    ans["comment"], turned = ungranted_declarations(str(ans.get("comment") or ""), body, acceptance_callers(env), prefixes)
-    if turned:
-        say("acceptance fields the run would refuse, kept as prose: " + ", ".join(f"`{cmd}`" for cmd in turned))
     comment = f"**Triage**\n\nVerdict: {verdict}\n\n{reasoning(str(ans.get('comment') or ''), verdict)}\n{trigger_text}"
     if verdict != "STALE" and (notes := binding_notes(env, body, labels)):  # a stale issue runs nowhere
         comment += "\n" + "\n".join(f"- {x}" for x in notes) + "\n"

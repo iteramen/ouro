@@ -8,10 +8,11 @@ from pathlib import Path
 
 from .. import sh
 from .process import private_home, probe_env, worker_env
-from . import Capabilities, diagnostics
+from . import GH_READS, Capabilities, diagnostics
 from .backends import NOT_REQUIRED, UNCONFINED, UNSUPPORTED, Interface
 
-FLAGS = ("--output-format", "--model", "--allowedTools", "--disallowedTools", "--permission-mode", "--json-schema", "--settings")
+FLAGS = ("--output-format", "--model", "--allowedTools", "--disallowedTools", "--permission-mode", "--json-schema", "--settings",
+         "--tools", "--strict-mcp-config")
 SHARED_TOOLS = {"Write": "write", "Edit": "edit", "Bash": "run", "PowerShell": "run"}
 SHARED_INPUT = {"file_path": "file_path", "content": "content", "old_string": "old", "new_string": "new", "command": "command"}
 # Bash writes only in the cwd (the disposable review copy) and the launch's own temp root; no domain is admitted;
@@ -20,6 +21,10 @@ SANDBOX = {"sandbox": {"enabled": True, "allowUnsandboxedCommands": False, "fail
                        "network": {"allowedDomains": []}}}
 SANDBOX_PREREQUISITES = {"linux": ("bwrap", "socat"), "wsl2": ("bwrap", "socat"), "macos": ()}  # macOS: Seatbelt, built in
 TIERS = ("haiku", "sonnet", "opus", "fable")  # runtime.advisor "up" names the next one
+# Cross-session messaging is per-host input that arrives mid-run: inbound is a setting (Claude Code 2.1.332), outbound
+# has none, so its tools are denied.
+INBOX = {"crossSessionInbound": "refuse"}
+MESSAGING = ("SendMessage", "ListAgents")
 
 
 def advisor(configured, model):
@@ -40,6 +45,8 @@ def tools_for(capabilities):
     if capabilities.edit:
         tools = ["Edit", "Write", *tools]
     tools += [f"Bash({c})" for c in capabilities.commands]
+    if capabilities.gh:  # the glob admits any argv; the PreToolUse hook (gh_refusal) refuses the rest
+        tools += [f"Bash(gh {verb} *)" for verb in GH_READS]
     if not capabilities.probe:
         return tools, None
     shells = ("Bash", "PowerShell")  # PowerShell is Claude Code's shell tool on Windows
@@ -82,24 +89,26 @@ def execute(name, prompt, model, tools, cwd, timeout, denied, schema, settings):
         root = Path(directory)
         policy = root / "policy.json"
         evidence = root / "commands.jsonl"
-        launch, env = {}, {}
+        launch, env, hook = dict(INBOX), {}, None
         if name == "BUILD" and isinstance(tools, Capabilities):
-            commands = list(tools.commands)
-            policy.write_text(json.dumps({"root": str(Path(cwd).resolve()), "commands": commands,
-                                         "evidence": str(evidence)}), encoding="utf-8")
-            launch = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{
-                "type": "command", "command": observed.invocation("hook", policy)}]}]}}
+            hook = "hook", {"root": str(Path(cwd).resolve()), "commands": list(tools.commands), "evidence": str(evidence)}
+        elif isinstance(tools, Capabilities) and tools.gh:
+            hook = "gh", {"commands": list(tools.commands), "gh": tools.gh}
         elif isinstance(tools, Capabilities) and tools.sandbox:
-            launch = dict(SANDBOX)
+            launch.update(SANDBOX)
             # Claude Code's sandbox also admits writes under <CLAUDE_CODE_TMPDIR or TMPDIR>/claude-<uid>, by default
             # /tmp/claude-<uid>, which every session of the uid shares: this launch gets its own, deleted when it returns.
             (root / "tmp").mkdir()
             env = {"CLAUDE_CODE_TMPDIR": str(root / "tmp"), "TMPDIR": str(root / "tmp")}
+        if hook:
+            policy.write_text(json.dumps(hook[1]), encoding="utf-8")
+            launch["hooks"] = {"PreToolUse": [{"matcher": "Bash", "hooks": [{
+                "type": "command", "command": observed.invocation(hook[0], policy)}]}]}
         if chosen := advisor(settings.advisor, model):
             launch["advisorModel"] = chosen
         elif settings.advisor:
             sh.say(f"node {name}: runtime advisor up: {model} is the top tier, so this node has no advisor")
-        extra = ["--settings", json.dumps(launch)] if launch else []
+        extra = ["--settings", json.dumps(launch)]
         (root / "gh").mkdir()
         probe = isinstance(tools, Capabilities) and tools.probe
         env.update(probe_env(probe, root / "gh"))
@@ -140,7 +149,9 @@ def _execute(name, prompt, model, tools, cwd, timeout, denied, schema, settings,
         tools, denied = tools_for(tools)
     argv = sh.argv_for("claude", "-p", "--output-format", "json", "--model", model,
                        *(["--effort", settings.effort] if settings.effort else []), "--allowedTools", ",".join(tools),
-                       *(["--disallowedTools", ",".join(denied)] if denied else []),
+                       "--disallowedTools", ",".join([*(denied or ()), *MESSAGING]),
+                       # A node loads only its granted built-in tools (Bash(git status *) loads Bash) and no MCP server.
+                       "--tools", ",".join(dict.fromkeys(t.split("(", 1)[0] for t in tools)), "--strict-mcp-config",
                        "--permission-mode", "dontAsk", "--json-schema", json.dumps(schema), *extra)
     # Auto-memory is the launching user's, keyed by repository: a node reads only what every host gives it.
     # A host's CLAUDE_CODE_EFFORT_LEVEL may take precedence over --effort, so a configured effort removes it.
