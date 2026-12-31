@@ -28,10 +28,12 @@ fail-fast cancelled while it queued, a `legs` one two legs that ran and failed (
 answer them). Copilot's review is made on
 the head the pull request has when it first shows, and keeps that commit.
 `statusCheckRollup` defaults to the modeled run on the actual bare PR head. `_rollup` replaces
-only that check list for negative shapes; `_rollup_stale` changes the head in that rollup read
+only that check list for negative shapes; `_ready_check` adds a check the ready event starts (`ready_rows`), and `pr ready`
+records a timestamped ready event that the GraphQL timeline answers, `pr ready --undo` returning the pull request to draft; `_rollup_stale` changes the head in that rollup read
 only. `ci-observations.jsonl` records these fixture responses, never production evidence.
 `pr merge` commits the head's tree on master; `_merge_tree_differs` commits master's tree in its place, and `_merge_base_moves`
-moves the base (a commit on master) just before the merge.
+moves the base (a commit on master) just before the merge; `_merge_onto_base` commits the head merged with master, as GitHub does,
+for a case where another run's merge can land in between.
 """
 import fnmatch
 import json
@@ -133,7 +135,7 @@ def pr_view(pr, fields):
         row = run_row(run_on(live["headRefOid"])[1])
         live["statusCheckRollup"] = table.get("_rollup", [{"__typename": "CheckRun", "name": "ci",
             "status": "COMPLETED" if row["status"] == "completed" else "IN_PROGRESS",
-            "conclusion": row["conclusion"].upper() if row["conclusion"] else None}])
+            "conclusion": row["conclusion"].upper() if row["conclusion"] else None}]) + ready_rows(live["headRefOid"])
         if table.get("_rollup_stale"):
             live["headRefOid"] = STALE_HEAD
         with (state / "ci-observations.jsonl").open("a", encoding="utf-8") as observed:
@@ -141,6 +143,25 @@ def pr_view(pr, fields):
     if tip and origin:
         git("update-ref", f"refs/pull/{pr['number']}/head", tip)
     return {f: live.get(f) for f in (fields or "").split(",") if f}
+
+
+def ready_rows(tip):
+    """The rollup rows of the check `_ready_check` names: one from the head's draft days, started before every ready event and
+    concluding `_ready_draft` (default SKIPPED), and, once the pull request is marked ready at this head, one started after
+    the newest ready event, concluding the Nth `_ready_runs` entry for the Nth ready event (the last repeats; none listed: no such run)."""
+    name, plan = table.get("_ready_check"), table.get("_ready_runs") or []
+    if not name:
+        return []
+
+    def row(conclusion, started):
+        done = conclusion not in ("IN_PROGRESS", "QUEUED")
+        return {"__typename": "CheckRun", "name": name, "status": "COMPLETED" if done else conclusion,
+                "conclusion": conclusion if done else None, "startedAt": started, "detailsUrl": f"https://example.test/{name}/{started}"}
+    rows = [row(table.get("_ready_draft", "SKIPPED"), "2026-01-01T00:00:00Z")]
+    events = load("ready.json", [])
+    if events and events[-1]["head"] == tip and plan:
+        rows.append(row(plan[min(len(events), len(plan)) - 1], events[-1]["at"].replace(":00Z", ":30Z")))
+    return rows
 
 
 def run_on(sha):
@@ -291,7 +312,10 @@ if pr and n == str(pr["number"]):
         save(f"pr-{n}-comments.json", load(f"pr-{n}-comments.json", []) + [{"author": {"login": viewer}, "body": body_text()}])
         out("")
     if verb == "pr ready":
-        pr["isDraft"] = False
+        pr["isDraft"] = "--undo" in args
+        if not pr["isDraft"]:  # the timeline's ready events, a minute apart, each at the head it was marked ready at
+            events = load("ready.json", [])
+            save("ready.json", events + [{"head": pr_view(pr, "headRefOid")["headRefOid"], "at": f"2026-01-01T01:{len(events):02d}:00Z"}])
         save("pr.json", pr)
         out("")
     if verb == "pr edit":
@@ -305,9 +329,16 @@ if pr and n == str(pr["number"]):
         tree = git("rev-parse", f"refs/heads/{'master' if table.get('_merge_tree_differs') else pr['head']}^{{tree}}")
         parent = git("rev-parse", "refs/heads/master")
         env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
-        sha = subprocess.run(["git", "--git-dir", origin, "commit-tree", tree, "-p", parent, "-m", flag("--subject") or "merge"],
-                             capture_output=True, text=True, env=env).stdout.strip()
-        git("update-ref", "refs/heads/master", sha)
+        for _ in range(20):  # another run's merge can move master, or hold its lock, between the read and the update
+            if table.get("_merge_onto_base"):
+                parent = git("rev-parse", "refs/heads/master")
+                tree = git("merge-tree", "--write-tree", parent, f"refs/heads/{pr['head']}", check=True)
+            sha = subprocess.run(["git", "--git-dir", origin, "commit-tree", tree, "-p", parent, "-m", flag("--subject") or "merge"],
+                                 capture_output=True, text=True, env=env).stdout.strip()
+            if subprocess.run(["git", "--git-dir", origin, "update-ref", "refs/heads/master", sha, parent], capture_output=True).returncode == 0:
+                break
+        else:
+            out("Base branch was modified. Review and try the merge again.", 1)
         if "--delete-branch" in args:
             git("update-ref", "-d", f"refs/heads/{pr['head']}")
         pr.update(state="MERGED", mergeCommit={"oid": sha}, headRefOid=git("rev-parse", f"refs/pull/{n}/head"))
@@ -365,6 +396,8 @@ if sig.startswith("api graphql"):
     def data(obj):
         out({"data": obj})
 
+    if "ReadyForReviewEvent" in q:
+        data({"repository": {"pullRequest": {"timelineItems": {"nodes": [{"createdAt": e["at"]} for e in load("ready.json", [])[-1:]]}}}})
     if "issueType" in q:
         data({"repository": {"issue": {"issueType": issue(var.get("n", "1")).get("issueType")}}})
     if "ClosedEvent{closer" in q:

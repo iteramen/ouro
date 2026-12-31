@@ -100,6 +100,13 @@ try {
     Assert-Line $r.Gh "run list -R o/n --commit $H --event pull_request --json databaseId" 'the runs are counted by commit and event, on the server'
     Assert-Match '^api graphql --paginate --slurp -F number=7 -f owner=o -f name=n -f query=' (@($r.Gh | Where-Object { $_ -like 'api graphql*' })[0]) 'the threads are read through GraphQL, every page, with the repository as variables'
 
+    Write-Host 'a fetch that loses the tracking ref to another process once still merges'
+    Set-Gh (Table)
+    $r = Invoke-LostFetch $m 'master' 1 { Invoke-MergePullRequest -Pr 7 -Subject 'fix(x): y (#7)' -BodyFile $Body -Linear no }
+    Assert-Equal '' $r.Stop 'the run ends without a stop'
+    Assert-Equal 2 $r.Tried 'after a second fetch'
+    Assert-Line $r.Lines "#7 merged as $Merged" 'and the pull request is merged'
+
     Write-Host 'the caller checked H: a later H2 read cannot be merged instead'
     Set-Gh (Table)
     $r = Invoke-Step { Invoke-MergePullRequest -Pr 7 -Subject 'fix(x): y (#7)' -BodyFile $Body -Linear no -ExpectedHead $H }

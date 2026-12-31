@@ -7,6 +7,10 @@ answer, and list each run under `gates_run`. The pull request's checks run the r
 command line: with a `cd`, a redirection, a pipe or a `;` it is refused. Beyond them, explore with Read, Grep and Glob, delete or move
 a file with `git rm` or `git mv`, and run `git status`, `git diff`, `git log` and `git ls-files`.
 
+Run each listed command in the foreground and wait for it: the call itself waits. ouro stops a command after 600
+seconds, so where the tool takes a timeout, set 660 seconds. Do not re-run a command that passed when nothing has been
+edited since.
+
 If the spec cannot be met as written (an open decision, a dead premise), change nothing and answer
 with `stop`; an edit the harness refuses under protected harness directories (.claude, .codex, .agents, .aws) is no reason to stop: build the rest and
 answer that edit under `manual`. On a fix round, your `body`, `door`, `blast_radius`, `residue`,

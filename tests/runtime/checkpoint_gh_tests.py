@@ -7,7 +7,8 @@ import unittest
 from unittest.mock import patch
 
 from ouro import developer, sh
-from ouro.runtime import Capabilities, claude, gh_refusal
+from ouro.runtime import Capabilities, claude
+from ouro.runtime.gh_reads import gh_refusal
 
 SLUG = "o/n"
 ADMITTED = ("gh run view 7 -R o/n --log", "gh run list -R o/n --json=status,conclusion --limit=5", "gh run view 7 -R O/N",
@@ -59,6 +60,10 @@ class CheckpointGhTests(unittest.TestCase):
     def test_the_hook_refuses_every_other_shape(self):
         for label, command in REFUSED.items():
             self.assertIsNotNone(gh_refusal(command, SLUG), label)
+
+    def test_only_a_backend_whose_interface_declares_it_serves_the_reads(self):
+        from ouro.runtime.backends import BACKENDS
+        self.assertEqual({name for name, b in BACKENDS.items() if b.interface.gh_reads}, {"claude"})
 
     def test_the_grant_is_claude_bash_globs_beside_the_hook(self):
         tools, _ = claude.tools_for(Capabilities(commands=("python3 check.py",), gh=SLUG))

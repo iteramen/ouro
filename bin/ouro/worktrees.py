@@ -128,6 +128,27 @@ class Lease:
         os.close(self.fd)
 
 
+def hold_main(env):
+    """Hold the main checkout for this run's direct lane, until `release_main` or the process ends: None, or why it is not held."""
+    if getattr(env, "_main_lease", None):
+        return None
+    try:
+        private = Path(env.git("rev-parse", "--path-format=absolute", "--git-common-dir").out.strip()).resolve() / "ouro-worktrees"
+        if linked(private):
+            raise ValueError("unsafe private worktree metadata")
+        env._main_lease = Lease(private, "main-checkout")
+    except (OSError, ValueError) as exc:
+        return f"another run holds the main checkout, or its lock is unavailable ({exc})"
+    return None
+
+
+def release_main(env):
+    lease = getattr(env, "_main_lease", None)
+    if lease:
+        lease.close()
+        env._main_lease = None
+
+
 def provenance(env, path, branch):
     path, common, _, _ = location(env, path)
     admin = Path(git(env, "rev-parse", "--absolute-git-dir", cwd=path).strip())
@@ -202,6 +223,7 @@ def created(env, path, branch, issue, part):
 
 
 def close(env):
+    release_main(env)
     for lease, record in getattr(env, "_worktree_leases", {}).values():
         try:
             if getattr(env, "_worktrees_settled", False) and lease.record_identity is not None and lease.may_settle:
@@ -336,7 +358,8 @@ def eligible(env, path, record):
     flags = git(env, "ls-files", "-v", "-z", cwd=path).split("\0")
     if any(row and (row[0].islower() or row[0] == "S") for row in flags):
         raise ValueError("hidden tracked inputs")
-    if git(env, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored", cwd=path):
+    # A run may take the tree up meanwhile: without optional locks, status never holds the index against it.
+    if git(env, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored", cwd=path):
         raise ValueError("tracked, untracked or ignored contents")
     head = git(env, "rev-parse", "HEAD", cwd=path).strip()
     remote = git(env, "ls-remote", "--heads", "origin", "refs/heads/" + branch).splitlines()
@@ -381,8 +404,8 @@ def sweep(env, only=None):
                 raise ValueError("no driver creation record")
             if str(path) in getattr(env, "_worktree_leases", {}):
                 raise ValueError("active driver worktree")
+            data, head = eligible(env, path, record)  # judged before the lease, so a tree that stays is never held against a run resuming it
             lease = Lease(private, key)
-            data, head = eligible(env, path, record)
             resources(path)
             if eligible(env, path, record) != (data, head):
                 raise ValueError("candidate changed before removal")

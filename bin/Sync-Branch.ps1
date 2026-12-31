@@ -64,7 +64,7 @@ function Invoke-SyncBranch {
     }
     if ($Sync -notin 'merge', 'rebase') { throw "-Sync reads '$Sync', not merge or rebase" }
     $default = $b.Default; $base = "origin/$default"
-    $fetch = Invoke-Native git @('fetch', 'origin', $default)
+    $fetch = Invoke-Fetch @('origin', $default)
     if ($fetch.Code -ne 0) { throw "cannot fetch origin/${default}: $($fetch.Text)" }
     $gained = @(Invoke-Read git @('--no-pager', 'log', '--oneline', "HEAD..$base"))
     Write-Output "the base gained since branching ($($gained.Count)):"
@@ -94,7 +94,7 @@ function Invoke-SyncBranch {
         if ($ls.Code -ne 0) { throw "cannot list $branch on origin: $($ls.Text)" }
         if ($ls.Out.Count) {
             $lease = ($ls.Out[0] -split '\s+')[0]
-            $f = Invoke-Native git @('fetch', 'origin', "refs/heads/$branch")
+            $f = Invoke-Fetch @('origin', "refs/heads/$branch")
             if ($f.Code -ne 0) { throw "cannot fetch origin's ${branch}: $($f.Text)" }
             if ((Invoke-Native git @('merge-base', '--is-ancestor', $lease, 'HEAD')).Code -ne 0) {
                 throw "shared branch: origin's $branch holds a commit the local branch lacks ($lease) - the rewrite is yours to decide"

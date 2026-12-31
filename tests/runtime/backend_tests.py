@@ -12,18 +12,19 @@ from ouro.runtime import PROBE, READ, SANDBOXED_PROBE, Capabilities, builder, co
 from ouro.runtime.backends import BACKENDS, CONFINED, NOT_REQUIRED, UNCONFINED, UNSUPPORTED, Backend, Interface
 
 MARKERS = {"worktree_readiness": {NOT_REQUIRED}, "validate_answer": {UNSUPPORTED},
-           "probe_confinement": {CONFINED, UNCONFINED}, "sandbox_route": {NOT_REQUIRED, UNSUPPORTED}}
+           "probe_confinement": {CONFINED, UNCONFINED}, "sandbox_route": {NOT_REQUIRED, UNSUPPORTED},
+           "gh_reads": {True, False}}
 # Today's matrix; "implemented" means a callable. A new backend or member must be added here.
 MATRIX = {
     "claude": {"preflight": "implemented", "worktree_readiness": NOT_REQUIRED, "execute": "implemented",
                "probe_confinement": UNCONFINED, "sandbox_route": "implemented", "validate_answer": UNSUPPORTED,
-               "admits": "implemented"},
+               "admits": "implemented", "gh_reads": True},
     "codex": {"preflight": "implemented", "worktree_readiness": "implemented", "execute": "implemented",
               "probe_confinement": CONFINED, "sandbox_route": "implemented", "validate_answer": "implemented",
-              "admits": "implemented"},
+              "admits": "implemented", "gh_reads": False},
     "qwen": {"preflight": "implemented", "worktree_readiness": NOT_REQUIRED, "execute": "implemented",
              "probe_confinement": UNCONFINED, "sandbox_route": "implemented", "validate_answer": "implemented",
-             "admits": "implemented"},
+             "admits": "implemented", "gh_reads": False},
 }
 # The contracts each backend admits on this host; None is full readiness.
 CONTRACTS = {"READ": READ, "PROBE": PROBE, "commands": Capabilities(commands=("python3 check.py",)), "edit": builder([]),

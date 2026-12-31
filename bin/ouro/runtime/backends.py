@@ -22,6 +22,7 @@ class Interface:
     sandbox_route: Callable | str       # (platform) -> missing prerequisites, None for no route there; NOT_REQUIRED or UNSUPPORTED
     validate_answer: Callable | str     # (name, answer) or UNSUPPORTED
     admits: Callable                    # (capabilities, None for full readiness) -> whether this host's backend serves it
+    gh_reads: bool = False              # its CHECKPOINT node may run gh_reads.GH_READS on the bound repository
 
 
 @dataclass(frozen=True)

@@ -96,6 +96,19 @@ Assert-Equal 0 $c.Gh.Count 'changed planning base stops before protection querie
 Assert-Equal $false (Test-Path -LiteralPath (Join-Path $m '.git/floor-ran')) 'no floor executes for a different unpublished range'
 Assert-Equal $before (Get-OriginTip $w.Origin 'master') 'a mismatched base publishes nothing'
 
+Write-Host 'a fetch that loses the tracking ref to another process once still reaches the protection read'
+$w = New-DirectWorld 'lost-fetch'; $m = $w.Main
+$before = Get-OriginTip $w.Origin 'master'; Add-File $m 'docs/a.md'
+# A required approval ends the run right after the fetch and the plan, on every host and with nothing pushed.
+Set-Protection (Rules 1) $NoClassic
+Push-Location -LiteralPath $m
+try { $r = & { . $Script; Invoke-LostFetch $m 'master' 1 { Invoke-PushDirect } } }
+finally { Pop-Location }
+Assert-Equal '' $r.Stop 'the lost fetch is no stop'
+Assert-Equal 2 $r.Tried 'after a second fetch'
+Assert-Line $r.Lines 'reason: an approving review is required on master' 'the run carries on to the protection read'
+Assert-Equal $before (Get-OriginTip $w.Origin 'master') 'the default branch stays unchanged'
+
 Write-Host 'an obsolete companion cannot silently ignore the checked-head parameter'
 $legacy = Join-Path $Scratch 'obsolete-companion'
 New-Item -ItemType Directory -Path $legacy > $null

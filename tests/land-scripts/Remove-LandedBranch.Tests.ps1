@@ -65,6 +65,18 @@ try {
 }
 finally { Pop-Location }
 
+Write-Host 'another process holding .git/config fails no local deletion'
+$w = New-LandedWorld 'config-lock'
+Push-Location -LiteralPath $w.Main
+try {
+    Set-Gh (Table)
+    $r = Invoke-LockedStep (Join-Path $w.Main '.git/config.lock') ' branch -D ' 99 { Invoke-RemoveLandedBranch -Pr 7 }
+    Assert-Equal 2 $r.Tried 'the branch and its backup were each deleted once, with the lock held'
+    Assert-Equal '' $r.Stop 'and the run ends without a stop'
+    Assert-Equal 'master' (Get-Heads $w.Main) 'the local branches are master alone'
+}
+finally { Pop-Location }
+
 Write-Host 'the guards, each refused with nothing deleted'
 $w = New-LandedWorld 'w2'
 $before = (Get-Heads $w.Origin) + '|' + (Get-Heads $w.Main)

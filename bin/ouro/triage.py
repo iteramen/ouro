@@ -286,6 +286,7 @@ def binding_notes(env, body, labels):
 TRIGGER_REF = re.compile(r"(?<![\w/.-])#(\d+)")  # Get-CompileProgram.ps1's unblock rule: a #N after a word character, `/`, `.` or `-` is another reference
 LANDS = re.compile(r"[ \t]*(?:part[ \t]+\d+[ \t]+)?(?:lands|landed|has[ \t]+landed|merges|is[ \t]+merged|closes|is[ \t]+closed|ships|has[ \t]+shipped)\b",
                    re.IGNORECASE)  # contract section 4: the wordings that say only that the named issue lands
+OTHER_REF = re.compile(r"[\w/.-]#\d+|/(?:issues|pull)/\d+")  # a reference TRIGGER_REF skips: `repo#N`, `owner/repo#N` or a URL
 
 
 def trigger_refs(body):
@@ -295,9 +296,9 @@ def trigger_refs(body):
 
 
 def fired_trigger(env, body):
-    """(body, note): the body less its first line when that line is an `**Unblocks when:**` trigger naming exactly one issue that
-    is closed as completed, or closed by a pull request whose merge commit is on the fetched default branch, and the text right
-    after the reference says only that it lands (LANDS); the note is the comment's sentence on it, None when the line names no
+    """(body, note): the body less its first line when that line is an `**Unblocks when:**` trigger naming exactly one issue, and
+    no other reference (OTHER_REF), that is closed as completed, or closed by a pull request whose merge commit is on the fetched
+    default branch, and the text right after the reference says only that it lands (LANDS); the note is the comment's sentence on it, None when the line names no
     single issue or that issue has not landed."""
     first, _, rest = body.lstrip().partition("\n")
     if len(refs := trigger_refs(body)) != 1:
@@ -320,6 +321,10 @@ def fired_trigger(env, body):
         if not landed:
             return body, None
         evidence = f"#{m} is closed by #{landed[0][0]}, whose merge commit {landed[0][1]} is an ancestor of origin/{env.default}"
+    if OTHER_REF.search(first):
+        return body, (f"The body's first line, `{first.strip()}`, names #{m} and another reference, and #{m} has landed ({evidence}), "
+                      "but the driver clears only a line that names exactly one issue, so it stays in place: the owner clears it once its "
+                      "event has happened.")
     if not LANDS.match(first, TRIGGER_REF.search(first).end()):
         return body, (f"The body's first line, `{first.strip()}`, names #{m}, and #{m} has landed ({evidence}), but the line does not say only "
                       f"that #{m} lands, so it stays in place: the owner clears it once its event has happened.")

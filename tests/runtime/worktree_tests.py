@@ -238,6 +238,52 @@ class WorktreeCleanupTests(unittest.TestCase):
             self.assertIn("observer unavailable", self.sweep())
         self.assertTrue(self.path.exists())
 
+    def test_sweep_judging_a_kept_tree_does_not_refuse_the_run_resuming_it(self):
+        self.create()
+        self.prs[0]["state"] = "OPEN"
+        other = sh.Env(self.main, None, self.env.data, False, runtime=developer.Settings())
+        self.addCleanup(other.close)
+        refused = []
+        def resume_meanwhile(*args):
+            try:
+                worktrees.use(other, self.path)
+            except sh.Refused as exc:
+                refused.append(str(exc))
+            return self.prs
+        self.env.gh_json = resume_meanwhile
+        index = Path(self.git("rev-parse", "--absolute-git-dir", cwd=self.path)) / "index"
+        before = index.read_bytes()
+        os.utime(self.path / "tracked", (1, 1))  # A stale stat entry: a status that takes the index lock rewrites the index.
+        self.assertIn("kept one: open", self.sweep())
+        self.assertTrue(index.read_bytes() == before, "the sweep rewrote the index of a tree a run may be using")
+        self.assertEqual(refused, [])
+        self.assertIn(str(self.path), getattr(other, "_worktree_leases", {}))
+
+    def test_branch_fetch_that_loses_the_ref_runs_once_more_and_no_other_failure_does(self):
+        self.git("push", "-q", "origin", "master:refs/heads/" + self.branch)
+        run = object.__new__(Run)
+        run.env, run.branch = self.env, self.branch
+        real = self.env.git
+        # Git's own words, older and newer (2.51 has the second form, in builtin/fetch.c); the host's git prints only one form.
+        for text, retried in (("error: cannot lock ref 'refs/remotes/origin/fix/one': is at 1 but expected 2", True),
+                              ("error: fetching ref refs/remotes/origin/fix/one failed: incorrect old value provided", True),
+                              ("error: fetching ref refs/remotes/origin/fix/one failed: reference already exists", True),
+                              ("error: fetching ref refs/remotes/origin/fix/one failed: invalid new value provided", False)):
+            fetches = []
+            def lose_first(*args, **kw):
+                if args[0] == "fetch":
+                    fetches.append(args)
+                    if len(fetches) == 1:
+                        return sh.R(1, "", text, args)
+                return real(*args, **kw)
+            with self.subTest(text=text), patch.object(self.env, "git", side_effect=lose_first):
+                if retried:
+                    self.assertIs(run.fetch_branch(), True)
+                else:
+                    with self.assertRaisesRegex(sh.DriverError, "invalid new value"):
+                        run.fetch_branch()
+                self.assertEqual(len(fetches), 2 if retried else 1)
+
     def test_protected_identity_current_checkout_and_api_failures_keep(self):
         self.create()
         self.env.data["repo"]["protected_branch_prefixes"] = ["fix/"]

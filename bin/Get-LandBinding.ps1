@@ -27,6 +27,10 @@
       Invoke-Native, Invoke-Read
                                a native command's stdout lines, exit code and text; Invoke-Read
                                throws on a non-zero exit.
+      Invoke-Fetch             `git fetch` with the given arguments, answered as Invoke-Native does,
+                               run once more when it fails because another process in the clone
+                               was moving the same remote-tracking ref ($LostRef). Any other
+                               failure is returned at once.
       Invoke-LandEntry         runs a script's main function with the console decoding UTF-8 (gh,
                                git and python print it; a Windows console otherwise decodes with the
                                OEM code page), prints a throw as `STOP: <message>` and hands back
@@ -59,6 +63,14 @@ function Invoke-Read {
     $r = Invoke-Native $Exe $Arguments
     if ($r.Code -ne 0) { throw "$Exe $($Arguments -join ' ') failed (exit $($r.Code)): $($r.Text)" }
     return $r.Out
+}
+# What a fetch prints when it loses a ref to another process: older git, then newer (2.51 has it).
+$LostRef = 'cannot lock ref|fetching ref \S+ failed: (incorrect old value provided|reference already exists)'
+function Invoke-Fetch {
+    param([string[]]$Arguments)
+    $r = Invoke-Native git (@('fetch') + $Arguments)
+    if ($r.Code -ne 0 -and $r.Text -match $LostRef) { $r = Invoke-Native git (@('fetch') + $Arguments) }
+    return $r
 }
 
 function Get-BindingValue {

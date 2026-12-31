@@ -150,7 +150,7 @@ function Invoke-PushDirect {
     $dirty = @(Invoke-Read git @('status', '--porcelain'))
     if ($dirty.Count) { throw "the working tree is not clean ($($dirty.Count) entries, first: $($dirty[0])) - commit or discard them first; only commits are pushed" }
 
-    $fetch = Invoke-Native git @('fetch', '-q', 'origin', $default)
+    $fetch = Invoke-Fetch @('-q', 'origin', $default)
     if ($fetch.Code -ne 0) { throw "cannot fetch origin's ${default}: $($fetch.Text)" }
     $root = @(Invoke-Read git @('rev-parse', '--show-toplevel'))[0]
     $base = @(Invoke-Read git @('rev-parse', "origin/$default"))[0]

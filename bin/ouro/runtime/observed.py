@@ -8,7 +8,8 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from ouro import execution, sh, validation
-from ouro.runtime import gh_refusal, process
+from ouro.runtime import process
+from ouro.runtime.gh_reads import gh_refusal
 
 
 def invocation(mode, policy, *args):
@@ -32,6 +33,25 @@ def gh_hook(location):
     return 0
 
 
+def observe(command, root, limit):
+    """Run one granted command: its evidence row, and what holds the `out` and `err` it wrote (None when it never ran)."""
+    argv, env = validation.command(command)
+    if env:
+        raise sh.DriverError("BUILD observation does not admit environment prefixes")
+    before = execution.fingerprint(root)
+    result = written = error = None
+    try:
+        result = written = process.run(sh.argv_for(*argv), cwd=root, timeout=limit)
+    except process.TimedOut as ex:
+        written, error = ex, f"{ex}. {process.LIMIT_NOTE}"
+    except (sh.DriverError, OSError) as ex:
+        error = str(ex)
+    after = execution.fingerprint(root) if result else None
+    return {"tool": "run", "command": command, "exit": result.code if result else None,
+            "inputs": before if before == after else None, "error": error,
+            "timed_out": isinstance(written, process.TimedOut)}, written
+
+
 def main():
     mode, location = sys.argv[1:3]
     if mode == "gh":
@@ -46,28 +66,22 @@ def main():
                 "updatedInput": {**event["tool_input"], "command": invocation(
                     "run", location, policy["commands"].index(command))}}}))
         return 0
-    command = policy["commands"][int(sys.argv[3])]
-    argv, env = validation.command(command)
-    if env:
-        raise sh.DriverError("BUILD observation does not admit environment prefixes")
-    root = Path(policy["root"])
-    before = execution.fingerprint(root)
-    error = None
-    try:
-        result = process.run(sh.argv_for(*argv), cwd=root, timeout=600)
-    except (sh.DriverError, OSError) as ex:
-        result, error = None, str(ex)
-    after = execution.fingerprint(root) if result else None
-    row = {"tool": "run", "command": command, "exit": result.code if result else None,
-           "inputs": before if before == after else None, "error": error}
-    with open(policy["evidence"], "a", encoding="utf-8") as output:
+    command, evidence = policy["commands"][int(sys.argv[3])], Path(policy["evidence"])
+    earlier = [json.loads(line) for line in evidence.read_text(encoding="utf-8").splitlines()] if evidence.exists() else []
+    if any(row["command"] == command and row["timed_out"] for row in earlier):
+        row, written = {"tool": "run", "command": command, "exit": None, "inputs": None,
+                        "error": process.LIMIT_REFUSAL, "timed_out": False}, None
+    else:
+        row, written = observe(command, Path(policy["root"]), process.COMMAND_LIMIT)
+    with open(evidence, "a", encoding="utf-8") as output:
         output.write(json.dumps(row) + "\n")
-    if result is None:
-        sys.stderr.write(error + "\n")
-        return 1
-    sys.stdout.write(result.out)
-    sys.stderr.write(result.err)
-    return result.code if type(result.code) is int else 1
+    if row["error"]:
+        sys.stderr.write(row["error"] + "\n")
+        sys.stderr.flush()
+    if written:
+        sys.stdout.write(written.out)
+        sys.stderr.write(written.err)
+    return row["exit"] if type(row["exit"]) is int else 1
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ S, INTEGER = {"type": "string"}, {"type": "integer"}
 STOP = {"anyOf": [obj(reason=S, question=S), {"type": "null"}]}
 SCHEMAS = {
     "TRIAGE": obj(verdict={"type": "string", "enum": ["PROMOTE", "NEEDS-RULING", "CHECKPOINT", "BLOCKED", "SPLIT", "STALE", "DUPLICATE"]},
-                  size=S, flow=S, deliverable=S, doc_impact=S, manual=arr(S), labels=arr(S), comment=S, question=S,
+                  size=S, flow=S, deliverable=S, doc_impact=S, manual=arr(S), labels=arr(S), comment=S, question=S, replacements=arr(S),
                   duplicate_of={"anyOf": [INTEGER, {"type": "null"}]},
                   children=arr(obj(title=S, labels=arr(S), comments=arr(S), notes=arr(obj(comment=S, note=S)), exit=S, anchors=arr(S),
                                    size=S, flow=S, parts=arr(obj(text=S, flow=S)), question=S))),
@@ -22,10 +22,10 @@ SCHEMAS = {
                  validation_pending=arr(obj(cmd=S, reason=S)), residue=arr(S), manual_acceptance=arr(S), manual=arr(obj(path=S, edit=S)),
                  door=S, blast_radius=S, stop=STOP, replies=arr(obj(comment_id=INTEGER, reply=S))),
     "REVIEW": obj(verdict={"type": "string", "enum": ["CLEAN", "FINDINGS"]},
-                  findings=arr(obj(severity={"type": "string", "enum": ["H", "M", "L"]}, file=S, line=INTEGER, claim=S, evidence=S, scope=S, route=S, reason=S)),
-                  residue=arr(obj(item=S, index=INTEGER, route=S, reason=S)), false_record_sentences=INTEGER, files_read=arr(S), stop=STOP),
+                  findings=arr(obj(severity={"type": "string", "enum": ["H", "M", "L"]}, file=S, line=INTEGER, claim=S, evidence=S, scope=S, route=S, reason=S, ruling=S)),
+                  residue=arr(obj(item=S, index=INTEGER, route=S, reason=S, ruling=S)), false_record_sentences=INTEGER, files_read=arr(S), stop=STOP),
     "CHECKPOINT": obj(finding=S, stop=STOP),
-    "FOLLOWUP": obj(issues=arr(obj(item=INTEGER, title=S, body=S, labels=arr(S))), resolved=arr(obj(item=INTEGER, commit=S, fragment=S))),
+    "FOLLOWUP": obj(issues=arr(obj(item=INTEGER, title=S, body=S, labels=arr(S), merged=arr(INTEGER))), resolved=arr(obj(item=INTEGER, commit=S, fragment=S))),
 }
 
 

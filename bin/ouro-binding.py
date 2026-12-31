@@ -135,7 +135,7 @@ SCHEMA = {
     "ship": {"policy": str, "review": str, "landing": str, "sync": str, "merge": str,
              "copilot_bot_id": str, "external_cli": str, "external_model": str,
              "external_effort": str, "test_first_for_bugs": bool, "test_paths": list, "review_sandbox": bool, "direct": list,
-             "unattended_classes": list, "validation": str, "validation_checks": list, "acceptance_runners": list, "direct_max_lines": int, "direct_max_files": int},
+             "unattended_classes": list, "validation": str, "validation_checks": list, "ready_checks": list, "acceptance_runners": list, "direct_max_lines": int, "direct_max_files": int},
     # Every key optional; each holds one of MODEL_VALUES, checked below. Absent means the
     # reading skill's own default.
     "models": {role: str for role in MODEL_ROLES},
@@ -361,6 +361,19 @@ def validate(data):
             errors.append("ship.validation_checks: names must be non-blank single-line strings")
         if len(set(checks)) != len(checks):
             errors.append("ship.validation_checks: names must be unique")
+    ready = ship.get("ready_checks")
+    if isinstance(ready, list) and all(isinstance(name, str) for name in ready):
+        # the checks only the Ready head waits for: draft heads wait for the rest, so some must remain
+        if ship.get("validation") != "ci":
+            errors.append("ship.ready_checks: valid only when ship.validation = \"ci\"")
+        if not ready:
+            errors.append("ship.ready_checks: must be a non-empty list")
+        if isinstance(checks, list) and any(name not in checks for name in ready):
+            errors.append("ship.ready_checks: every name must be one of ship.validation_checks")
+        if isinstance(checks, list) and ready and set(checks) <= set(ready):
+            errors.append("ship.ready_checks: must leave at least one of ship.validation_checks for draft heads")
+        if len(set(ready)) != len(ready):
+            errors.append("ship.ready_checks: names must be unique")
     prefixes = ship.get("acceptance_runners")
     # A prefix grants every command it starts, so an empty one grants everything; the class is validation.command's.
     if isinstance(prefixes, list) and any(isinstance(p, str) and (not p.strip() or re.search(r"[\n\r\x00;&|<>`$]", p)) for p in prefixes):
@@ -863,6 +876,22 @@ ruling_approvers = ["someone"]
     assert validate(ci_validation) == [], validate(ci_validation)
     assert lookup(ci_validation, "ship.validation_checks") == ["gates (windows)", "gates (linux)"]
     assert validate(validation_binding('validation_checks = ["Build", "build"]')) == []  # Exact names, not case-folded.
+    two = 'validation = "ci"\nvalidation_checks = ["gates (windows)", "gates (linux)"]\n'
+    ready_binding = validation_binding(two + 'ready_checks = ["gates (windows)"]')
+    assert validate(ready_binding) == [], validate(ready_binding)
+    assert lookup(ready_binding, "ship.ready_checks") == ["gates (windows)"]
+    for lines, fragment in (
+        (two + 'ready_checks = []', "ship.ready_checks: must be a non-empty list"),
+        (two + 'ready_checks = ["gates (macos)"]', "ship.ready_checks: every name must be one of ship.validation_checks"),
+        (two + 'ready_checks = ["gates (Windows)"]', "ship.ready_checks: every name must be one of ship.validation_checks"),
+        (two + 'ready_checks = ["gates (linux)", "gates (windows)"]', "ship.ready_checks: must leave at least one"),
+        (two + 'ready_checks = ["gates (windows)", "gates (windows)"]', "ship.ready_checks: names must be unique"),
+        (two + 'ready_checks = "gates (windows)"', "ship.ready_checks: expected list"),
+        (two.replace('"ci"', '"local"') + 'ready_checks = ["gates (windows)"]', "ship.ready_checks: valid only when"),
+        ('validation_checks = ["a", "b"]\nready_checks = ["a"]', "ship.ready_checks: valid only when"),
+    ):
+        errors = validate(validation_binding(lines))
+        assert any(fragment in error for error in errors), (lines, errors)
     runners_binding = validation_binding('acceptance_runners = ["cargo test", "make "]')
     assert validate(runners_binding) == [], validate(runners_binding)
     assert lookup(runners_binding, "ship.acceptance_runners") == ["cargo test", "make "]

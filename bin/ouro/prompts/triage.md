@@ -24,6 +24,11 @@ The driver has already deleted a fired trigger naming a single issue, before thi
 below is the one it grades, so grade it as it stands.
 An issue whose deliverable is a finding (would going and looking answer it?) takes CHECKPOINT,
 never PROMOTE: the driver refuses a PROMOTE whose deliverable is `finding`.
+When the issue reports a defect, a follow-up bug included, apply section 3's rule that a defect
+contradicts something before you grade the fix: `comment` states the expected behavior the defect
+contradicts and cites the evidence for it, or says that none was found. No basis is NEEDS-RULING,
+`question` asking whether the behavior is intended; a speculative or never-observed failure is
+CHECKPOINT, its deliverable a `finding`, even when the body asks for a fix.
 
 <<ledger>> A cleanup ledger's lines are its comments (contract section 3). A SPLIT of a ledger
 answers `children`, grouped by section 3's one-issue-per-mechanism rule: lines that change the

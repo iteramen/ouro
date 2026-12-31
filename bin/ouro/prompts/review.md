@@ -38,6 +38,10 @@ reported as tied to no item.
   for it. A `ruled-out` naming any other URL, or none, is refused and filed as an item with no route.
 - `limit`: an edge no input reaches, or a below-floor item of a later generation; filed nowhere, listed
   under `## Known limits` in the pull request body.
+- `manual`: a residue item that only says a manual check of this change (a GUI smoke, a bench run, a
+  hand check) is still to run. The driver files nothing for it and posts it on the issue with the
+  record's manual acceptance. A defect in the change stays `fix-now` or `issue`; an L finding routed
+  `manual` is filed as an `issue`.
 `reason` is empty or one of `own-change` (a defect or gap in what the change adds or changes),
 `data-loss`, `wrong-place`, `breaks-gate`, `misleads-run` (the contract's severity floor) and
 `open-decision`. Only a `fix-now` item with a reason opens the fix-now round; one with none is fixed

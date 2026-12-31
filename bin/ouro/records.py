@@ -45,7 +45,7 @@ def outside(f):
     return isinstance(f, dict) and str(f.get("scope", "")).strip().upper() == "OUTSIDE"
 
 
-ROUTES = ("fix-now", "issue", "idea", "ledger", "ruled-out", "limit")
+ROUTES = ("fix-now", "issue", "idea", "ledger", "ruled-out", "limit", "manual")
 REASONS = ("own-change", "data-loss", "wrong-place", "breaks-gate", "misleads-run", "open-decision")
 FLOOR = ("data-loss", "wrong-place", "breaks-gate", "misleads-run")
 FOLLOW_UP_MARK = "Filed by the follow-up of #"
@@ -85,7 +85,7 @@ def filing_route(item, later=False):
     reads it otherwise than the review routed it, "" when the route stands. An H or M finding is an `issue`; an unrouted L
     finding is an `issue` and an unrouted residue item, which carries no severity, is `ledger`. A `ruled-out` item stands only
     when its `ruling` is one of the URLs its review's brief carried (`carried`); otherwise it files as an unrouted item.
-    With `later`, the landed issue is a later generation's (later_generation), and a leftover that would go to `ledger`,
+    A `manual` route stands on a residue item; an L finding routed `manual` is an `issue`. With `later`, the landed issue is a later generation's (later_generation), and a leftover that would go to `ledger`,
     or to an `issue` with no floor reason, is `limit`."""
     to, why = review_route(item)
     if later and sev(item) not in ("H", "M") and (to == "ledger" or (to == "issue" and reason(item) not in FLOOR)):
@@ -103,6 +103,8 @@ def review_route(item):
         if url and url in (item.get("carried") or ()):
             return r, ""
         return ("issue" if sev(item) else "ledger"), f"it was routed `ruled-out` naming {url or 'no ruling'}, not a ruling its review's brief carried"
+    if r == "manual" and sev(item):
+        return "issue", "it was routed `manual`, which only a residue item takes"
     if not r:
         return ("issue" if sev(item) else "ledger"), "it had no route"
     if r == "issue" and not reason(item):
@@ -292,20 +294,30 @@ def pending_follow_ups(body):
     return json.loads(m.group(1)) if m else []
 
 
-RESOLVED_HEADS = ("Resolved after review", "Answered resolved and refused, so filed")
+RESOLVED_HEADS = ("Resolved after review", "Answered resolved and refused, so filed", "Merges refused")
+UNTIED_HEAD, LIMITS_HEAD = "Residue routes not tied to the record", "Known limits, not filed"
+RULED_HEADS = ("Ruled out, not filed", "Routed `ruled-out`, refused, so filed")
+# the `**Follow-ups filed**` comment's sections after its entries, which list no filed entry; bin/loop-outcomes.py cuts there
+FOLLOW_UP_SECTIONS = (UNTIED_HEAD, *RULED_HEADS, LIMITS_HEAD, *RESOLVED_HEADS)
 
 
 def resolved_follow_ups(body):
     """The sections of a `**Follow-ups filed**` comment that list the items the FOLLOWUP node answered `resolved`, admitted
-    and refused, as the comment carries them for the comment a resume posts; empty when it lists none."""
+    and refused, and the merges it refused, as the comment carries them for the comment a resume posts; empty when it lists none."""
     m = re.search(r"\n\n(?:" + "|".join(map(re.escape, RESOLVED_HEADS)) + r"):\n.*?(?=\n\n" + re.escape(PENDING_MARK) + r"|\n*\Z)", body, re.S)
     return m.group(0) if m else ""
 
 
 def filed_follow_ups(body):
-    """The entries a `**Follow-ups filed**` comment lists as filed: its bullets before any `Not filed` line."""
-    head = body.split("\nNot filed", 1)[0]
-    return [line[2:] for line in head.splitlines() if line.startswith("- ")]
+    """The entries a `**Follow-ups filed**` comment lists as filed: its bullets before any `Not filed` line, each with the
+    indented bullets under it, the leftovers a merged entry covers."""
+    out = []
+    for line in body.split("\nNot filed", 1)[0].splitlines():
+        if line.startswith("- "):
+            out.append(line[2:])
+        elif line.startswith("  - ") and out:
+            out[-1] += "\n" + line
+    return out
 
 
 def review_line(records, reviewer_on):

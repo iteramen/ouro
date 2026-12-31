@@ -145,4 +145,27 @@ foreach ($leased in @($false, $true)) {
     Assert-Equal 'origin/feat/pinned' (@(G $m rev-parse --abbrev-ref 'feat/pinned@{upstream}')[0]) 'checked SHA publication retains upstream tracking'
     Assert-Line $r.Lines "pushed feat/pinned to origin at $checked" 'reports the actual checked commit' -Prefix
 }
+
+Write-Host 'another process holding .git/config fails neither push'
+$w = New-World 'config-lock'; $m = $w.Main
+$lock = Join-Path $m '.git/config.lock'
+$null = G $m checkout -q -b feat/plain master
+$plain = New-Commit $m 'plain.txt'
+Push-Location -LiteralPath $m
+try {
+    $r = Invoke-LockedStep $lock '^push -u ' 1 { Invoke-PushBranch }
+    Assert-Equal 1 $r.Tried 'the plain push ran once, with the lock held'
+    Assert-Equal '' $r.Stop 'and is no stop'
+    Assert-Equal $plain (Get-OriginTip $w.Origin 'feat/plain') 'origin has the branch'
+    $null = G $m checkout -q -b feat/checked master
+    $checked = New-Commit $m 'checked.txt'
+    $r = Invoke-LockedStep $lock '^branch --set-upstream-to' 2 { Invoke-PushBranch -ExpectedHead $checked }
+    Assert-Equal '' $r.Stop 'the checked push waits for the lock'
+    Assert-Equal 3 $r.Tried 'and sets the upstream on the first try after it is gone'
+    Assert-Equal 'origin/feat/checked' (@(G $m rev-parse --abbrev-ref 'feat/checked@{upstream}')[0]) 'the upstream is set'
+    $r = Invoke-LockedStep $lock '^branch --set-upstream-to' 99 { Invoke-PushBranch -ExpectedHead $checked }
+    Assert-Match 'could not lock config file' $r.Stop 'a lock that stays stops with git''s message'
+    Assert-Equal 5 $r.Tried 'after a bounded number of tries'
+}
+finally { Pop-Location }
 Complete-Suite 'Push-Branch'

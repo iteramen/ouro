@@ -448,6 +448,7 @@ class Bridge:
     def __init__(self, policy):
         self.policy = policy
         self.root = Path(policy["root"]).resolve()
+        self.stopped = set()  # BUILD commands the time limit stopped in this session
 
     def path(self, value, write=False):
         if not isinstance(value, str) or not value or "\x00" in value:
@@ -538,6 +539,19 @@ class Bridge:
             return self.run(args["command"])
         raise ValueError("unknown tool")
 
+    def limited(self, command, argv, environment):
+        """process.run under ouro's time limit; a BUILD's own granted command it stops answers a tool result, once."""
+        if command in self.stopped:
+            raise ValueError(process.LIMIT_REFUSAL)
+        try:
+            return process.run(argv, cwd=self.root, timeout=process.COMMAND_LIMIT, env=environment or None)
+        except process.TimedOut as ex:
+            if not self.policy["edit"] or command not in self.policy["commands"]:
+                raise
+            self.stopped.add(command)
+            return {"error": f"{ex}. {process.LIMIT_NOTE}", "timed_out": True, "exit": None,
+                    "stdout": ex.out[-LIMIT:], "stderr": ex.err[-LIMIT:]}
+
     def run(self, command):
         self.inputs = None
         try:
@@ -600,7 +614,9 @@ class Bridge:
                 first = probe_configuration(self.root, environment, command_argv)
                 if first != probe_configuration(self.root, environment, command_argv):
                     raise sh.DriverError("PROBE effective configuration changed before command")
-            r = process.run(command_argv, cwd=self.root, timeout=600, env=environment or None)
+            r = self.limited(command, command_argv, environment)
+        if isinstance(r, dict):
+            return r
         after = execution.fingerprint(self.root, inventory) if before else None
         self.inputs = before if before == after else None
         if git_query and git_configuration_failure(r):
@@ -646,6 +662,7 @@ def serve(policy_path):
             args, failure, infrastructure = params.get("arguments", {}), None, False
             try:
                 value = bridge.call(params["name"], args)
+                failure = value.get("error") if isinstance(value, dict) else None
             except (ValueError, OSError, KeyError, TypeError, sh.DriverError) as ex:
                 failure, value = str(ex), str(ex)
                 infrastructure = isinstance(ex, sh.DriverError)
@@ -655,6 +672,7 @@ def serve(policy_path):
                                            "tool_input": args if failure and params["name"] in ("write", "edit", "delete") else None,
                                            "inputs": getattr(bridge, "inputs", None) if params["name"] == "run" else None,
                                            "infrastructure": infrastructure,
+                                           "timed_out": isinstance(value, dict) and value.get("timed_out", False),
                                            "exit": value.get("exit") if isinstance(value, dict) else None}) + "\n")
             result = {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False)}], "isError": bool(failure)}
         elif method == "ping":

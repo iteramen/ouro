@@ -7,8 +7,9 @@ import tempfile
 from pathlib import Path
 
 from .. import sh
-from .process import private_home, probe_env, worker_env
-from . import GH_READS, Capabilities, diagnostics
+from .process import COMMAND_LIMIT, private_home, probe_env, worker_env
+from . import Capabilities, diagnostics
+from .gh_reads import GH_READS
 from .backends import NOT_REQUIRED, UNCONFINED, UNSUPPORTED, Interface
 
 FLAGS = ("--output-format", "--model", "--allowedTools", "--disallowedTools", "--permission-mode", "--json-schema", "--settings",
@@ -92,6 +93,8 @@ def execute(name, prompt, model, tools, cwd, timeout, denied, schema, settings):
         launch, env, hook = dict(INBOX), {}, None
         if name == "BUILD" and isinstance(tools, Capabilities):
             hook = "hook", {"root": str(Path(cwd).resolve()), "commands": list(tools.commands), "evidence": str(evidence)}
+            # Claude Code caps its Bash tool's timeout at this; the cap must lie past ouro's own limit on the command.
+            env = {"BASH_MAX_TIMEOUT_MS": str((COMMAND_LIMIT + 60) * 1000)}
         elif isinstance(tools, Capabilities) and tools.gh:
             hook = "gh", {"commands": list(tools.commands), "gh": tools.gh}
         elif isinstance(tools, Capabilities) and tools.sandbox:
@@ -192,4 +195,4 @@ def _attempt(name, prompt, model, tools, cwd, timeout, denied, schema, settings,
 INTERFACE = Interface(preflight=lambda settings, capabilities: preflight(settings) or (), admits=lambda capabilities: True,
                       worktree_readiness=NOT_REQUIRED,
                       execute=_attempt, probe_confinement=UNCONFINED, sandbox_route=sandbox_route,
-                      validate_answer=UNSUPPORTED)
+                      validate_answer=UNSUPPORTED, gh_reads=True)

@@ -781,6 +781,12 @@ exit 9
     Assert-Match '(?m)^  #44 t44 -- blocked: \*\*Unblocks when:\*\* the vendor ships v2 \(see v1-#46\)$' $r.Out 'row 54: nor after `-`'
     Assert-Match '(?m)^  #47 t47 -- blocked, fired: ' $r.Out 'row 54 control: the bare #46 of the same closed issue fires'
     Assert-Match '(?m)^Next moves, in the order above:\n  #47: /ouro:triage 47, needs the owner to approve the label swap$' $r.Out 'row 54: and only the fired one gets a triage move'
+    $xrBlk = '[{"number":43,"title":"t43","body":"**Unblocks when:** other-repo#7 lands and #46 is merged"},{"number":44,"title":"t44","body":"**Unblocks when:** owner/repo#7 lands and #46 is merged"},{"number":47,"title":"t47","body":"**Unblocks when:** https://github.com/o/r/issues/7 lands and #46 is merged"}]'
+    $r = Invoke-Prog $fm @('-Intent', 'finish', '-Target', '39', '-TargetJson', $lbUmb, '-IssuesJson', $fmList, '-BlockedJson', $xrBlk)
+    Assert-Equal 0 $r.Code 'row 54: exit 0 with other references'
+    Assert-Match '(?m)^  #43 t43 -- blocked: \*\*Unblocks when:\*\* other-repo#7 lands' $r.Out 'row 54: a closed #46 beside another repository''s issue has not fired'
+    Assert-Match '(?m)^  #44 t44 -- blocked: \*\*Unblocks when:\*\* owner/repo#7 lands' $r.Out 'row 54: nor beside owner/repo#N'
+    Assert-Match '(?m)^  #47 t47 -- blocked: \*\*Unblocks when:\*\* https://' $r.Out 'row 54: nor beside a URL'
 
     # --- row 55: a shared file one member names only on its Anchors lines is marked -------------------------
     $anc = New-Graph @(@(1, 'agent-ready', @('a', 'b', 'c')), @(2, 'agent-ready', @('a', 'b', 'c'))) `

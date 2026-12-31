@@ -612,7 +612,8 @@ try {
                 $row = @(Get-BlockedRows | Where-Object { [int]$_.number -eq $n })
                 $trig = if ($row.Count) { Get-TriggerLine $row[0] } else { '' }
                 $refs = @([regex]::Matches($trig, '(?<![\w/.-])#(\d+)') | ForEach-Object { [int]$_.Groups[1].Value })
-                $fired = $refs.Count -gt 0 -and -not @($refs | Where-Object { -not ($listBy.ContainsKey($_) -and "$($listBy[$_].state)" -ieq 'CLOSED') }).Count
+                # a trigger naming another repository's issue or a URL waits on more than the closed ones
+                $fired = $refs.Count -gt 0 -and -not [regex]::IsMatch($trig, '[\w/.-]#\d+|/(?:issues|pull)/\d+') -and -not @($refs | Where-Object { -not ($listBy.ContainsKey($_) -and "$($listBy[$_].state)" -ieq 'CLOSED') }).Count
                 Say "  $(Format-Issue $n) -- blocked$(if ($fired) { ', fired' })${tail}: $(if ($trig) { $trig } else { 'no trigger line' })"
                 if ($fired) { $moves.Add("#${n}: /ouro:triage $n, needs the owner to approve the label swap") }
             } elseif ($labs | Where-Object { $_ -ieq 'needs-triage' }) {

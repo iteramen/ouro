@@ -3,15 +3,74 @@ import hashlib
 import json
 import os
 import re
+from datetime import datetime
 from urllib.parse import quote
 from pathlib import Path
 
 from . import sh
+from .related import graphql_issue
+
+
+READY_QUERY = ("query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){"
+               "timelineItems(last:1,itemTypes:[READY_FOR_REVIEW_EVENT]){nodes{...on ReadyForReviewEvent{createdAt}}}}}}")
+FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED"}
+
+
+class ReadyFailed(Exception):
+    """A ship.ready_checks check failed in a run started after the ready event: a fix round, not a wait."""
+
+
+def _passed(row, name):
+    return ((row.get("__typename") == "CheckRun" and row.get("name") == name
+             and row.get("status") == "COMPLETED" and row.get("conclusion") == "SUCCESS")
+            or (row.get("__typename") == "StatusContext" and row.get("context") == name and row.get("state") == "SUCCESS"))
+
+
+def _when(text):
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def ready_at(env, pr):
+    """When the pull request was last marked ready for review, as GitHub's timeline records it; None when it shows no such event.
+    A timeline that does not read raises DriverError: the invocation ends, never a wait and never a pass."""
+    pull, code = graphql_issue(env, READY_QUERY, pr["number"], key="pullRequest")
+    nodes = ((pull or {}).get("timelineItems") or {}).get("nodes")
+    if not isinstance(nodes, list):
+        raise sh.DriverError(f"GitHub answered no readable timeline for #{pr['number']}'s ready event (gh exit {code})")
+    return _when((nodes[-1] or {}).get("createdAt")) if nodes else None
+
+
+def _ready_evidence(env, pr, head, ready, rows):
+    """The ship.ready_checks evidence of a Ready head: only rows started at or after the newest ready event count, so a run
+    from its draft days, passed or skipped, proves nothing. None to wait; ReadyFailed when one of those rows failed."""
+    since = ready_at(env, pr)
+    if since is None:
+        sh.say(f"waiting for CI validation at {head}: #{pr['number']}'s timeline shows no ready event yet")
+        return None
+    late = [row for row in rows if row.get("name", row.get("context")) in ready
+            and (started := _when(row.get("startedAt"))) is not None and started >= since]
+    failed = [row for row in late if row.get("conclusion", row.get("state")) in FAILED]
+    if failed:
+        raise ReadyFailed(", ".join(f"`{row.get('name', row.get('context'))}` ({str(row.get('conclusion', row.get('state'))).lower()}, "
+                                    f"{row.get('detailsUrl', row.get('targetUrl', ''))})" for row in failed))
+    evidence = []
+    for name in ready:
+        matches = [row for row in late if row.get("name", row.get("context")) == name]
+        if not matches or not all(_passed(row, name) for row in matches):
+            sh.say(f"waiting for CI validation at {head}: `{name}` has no successful run started after the ready event")
+            return None
+        evidence.extend({"name": name, "sha": head, "url": row.get("detailsUrl", row.get("targetUrl", "")), "conclusion": "SUCCESS"}
+                        for row in matches)
+    return evidence
 
 
 def ci_checks(env, pr, head):
-    """Fresh GitHub results, not a local receipt or a successful notice in a gate command: the evidence, or None to wait."""
-    view = env.gh_json("pr", "view", str(pr["number"]), "--json", "headRefOid,statusCheckRollup")
+    """Fresh GitHub results, not a local receipt or a successful notice in a gate command: the evidence, or None to wait.
+    Under ship.ready_checks a draft head waits for the other checks alone, and a Ready head for those and the ready checks."""
+    view = env.gh_json("pr", "view", str(pr["number"]), "--json", "headRefOid,isDraft,statusCheckRollup")
     names = env.lookup("ship.validation_checks") or []
     if not names:
         raise sh.DriverError("CI validation requires nonempty ship.validation_checks")
@@ -21,14 +80,18 @@ def ci_checks(env, pr, head):
     rows = view.get("statusCheckRollup") or []
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise sh.DriverError("GitHub returned malformed CI check results; nothing is validated")
+    ready = [name for name in env.lookup("ship.ready_checks") or [] if name in names]
+    names = [name for name in names if name not in ready]
     evidence = []
+    if ready and view.get("isDraft") is not True:  # an unread draft state is Ready: the ready checks are never skipped on a guess
+        evidence = _ready_evidence(env, pr, head, ready, rows)
+        if evidence is None:
+            return None
     for name in names:
         matches = [row for row in rows if row.get("name", row.get("context")) == name]
-        if not matches or any(not ((row.get("__typename") == "CheckRun" and row.get("name") == name
-                                   and row.get("status") == "COMPLETED" and row.get("conclusion") == "SUCCESS")
-                                  or (row.get("__typename") == "StatusContext" and row.get("context") == name
-                                      and row.get("state") == "SUCCESS")) for row in matches):
-            return actions_checks(env, pr, head, names, rows)
+        if not matches or not all(_passed(row, name) for row in matches):
+            fallback = actions_checks(env, pr, head, names, rows)
+            return None if fallback is None else evidence + fallback
         evidence.extend({"name": name, "sha": head, "url": row.get("detailsUrl", row.get("targetUrl", "")), "conclusion": "SUCCESS"}
                         for row in matches)
     return evidence

@@ -27,7 +27,7 @@ READ_TOOLS = ["Read", "Grep", "Glob"]
 
 SCHEMAS = {
     "TRIAGE": {"type": "object", "required": ["verdict", "comment"], "properties": {
-        "deliverable": {"type": "string"}, "children": {"type": "array"}, "duplicate_of": {"type": ["integer", "null"]},  # ahead of verdict: an eighth entry in the run below clones BUILD's (release/duplicates.py)
+        "deliverable": {"type": "string"}, "children": {"type": "array"}, "duplicate_of": {"type": ["integer", "null"]}, "replacements": {"type": "array"},  # ahead of verdict: an eighth entry in the run below clones BUILD's (release/duplicates.py)
         "verdict": {"type": "string", "enum": ["PROMOTE", "NEEDS-RULING", "CHECKPOINT", "BLOCKED", "SPLIT", "STALE", "DUPLICATE"]},
         "size": {"type": "string"}, "flow": {"type": "string"}, "doc_impact": {"type": "string"}, "manual": {"type": "array"}, "labels": {"type": "array"},
         "comment": {"type": "string"}, "question": {"type": "string"}}},
@@ -89,19 +89,21 @@ def _stub(name, prompt, cwd, directory, tools, denied, model, backend="claude", 
     ans = json.loads(f.read_text(encoding="utf-8"))
     usage = ans.pop("_usage", None) or {}
     session = ans.pop("_session", None) or "stub"
-    commands = ans.pop("_run", [])
-    if "_raw" in ans:
-        _record(name, session, usage, 0, backend)
-        return ans["_raw"], session, ans.get("_stderr", "")
+    commands, limits = ans.pop("_run", []), ans.pop("_limits", {})  # _limits: {command: seconds}, run as a BUILD's real one is
+    raw, stderr = ans.pop("_raw", None), ans.pop("_stderr", "")
     for rel, content in (ans.pop("writes", None) or {}).items():
         target = Path(cwd) / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.unlink() if content is None else target.write_bytes(content.encode("utf-8"))  # None deletes, as a Case's files do
     from . import execution, validation
+    from .runtime import observed
     calls = []
     for command in commands:
         if f"Bash({command})" not in tools:
             raise sh.DriverError("stub execution command was not granted")
+        if command in limits:
+            calls.append(observed.observe(command, Path(cwd), limits[command])[0])
+            continue
         argv, env = validation.command(command)
         before = execution.fingerprint(cwd)
         r = sh.run(sh.argv_for(*argv), cwd=cwd, env=env, timeout=600)
@@ -111,7 +113,7 @@ def _stub(name, prompt, cwd, directory, tools, denied, model, backend="claude", 
     for rel, content in (ans.pop("_after_run", None) or {}).items():
         (Path(cwd) / rel).write_bytes(content.encode("utf-8"))
     _record(name, session, {**usage, "tool_calls": calls}, 0, backend)
-    return json.dumps(ans), session, ""
+    return json.dumps(ans) if raw is None else raw, session, stderr
 
 
 def model(env, role, default):
@@ -193,19 +195,28 @@ def _real(name, prompt, model, tools, cwd, timeout, denied, settings=None, role=
     return json.dumps(answer) if isinstance(answer, dict) else str(answer), session, ""
 
 
-def run_node(name, prompt, model, allowed_tools, cwd, timeout, denied=None, runtime=None, role=None):
+def time_limited():
+    """The commands ouro's time limit stopped in a BUILD session of this invocation."""
+    return list(dict.fromkeys(call["command"] for row in USAGE if row["node"] == "BUILD"
+                              for call in row["tool_calls"] if call.get("timed_out")))
+
+
+def run_node(name, prompt, model, allowed_tools, cwd, timeout, denied=None, runtime=None, role=None, rebrief=None):
     """Ask node `name` and return its answer as a dict; a node with no parseable JSON twice is a driver error.
 
-    The node dispatches through the backend of `role`, by default MODEL_ROLE's for the node."""
-    caps = allowed_tools if isinstance(allowed_tools, Capabilities) else None
+    The node dispatches through the backend of `role`, by default MODEL_ROLE's for the node.
+    `rebrief` returns the second session's (prompt, allowed_tools); without it, that session gets the first one's."""
     stub = os.environ.get("OURO_NODE_STUB")
-    if caps and stub:
-        from .runtime.claude import tools_for
-        allowed_tools, denied = tools_for(caps)
     role = role or MODEL_ROLE.get(name, "builder")
     backend = runtime.backend_of(role) if runtime else "claude"
     session = diag = ""
-    for _ in range(2):
+    for attempt in range(2):
+        if attempt and rebrief:
+            prompt, allowed_tools = rebrief()
+        caps = allowed_tools if isinstance(allowed_tools, Capabilities) else None
+        if caps and stub:
+            from .runtime.claude import tools_for
+            allowed_tools, denied = tools_for(caps)
         text, session, diag = (_stub(name, prompt, cwd, stub, allowed_tools, denied, model, backend, bool(caps and caps.sandbox)) if stub
                                else _real(name, prompt, model, caps or allowed_tools, cwd, timeout, denied, runtime, role))
         ans = parse_first_json(text)

@@ -487,6 +487,7 @@ def resume_offline(h):
                               body_file=lambda *a: c.root / "body.md", pr_checks=lambda: True,
                               gh_json=lambda *a: [], trusted=lambda: {"actor", "alice", "bob"},
                               run=h.runmod.sh.run)
+        held.callback(h.runmod.worktrees.release_main, env)  # Windows cannot delete the fixture while its lock file is open
         def git_result(*args, cwd=None, check=True):
             result = h.runmod.sh.run(["git", *args], cwd=cwd or c.main)
             if check and result.code != 0:
@@ -530,7 +531,7 @@ def resume_offline(h):
         r.lane_ship = ship
         return c, r, commit, outcomes, builds, reverts
 
-    with patch.dict(co.os.environ, {ENV: KEY}):
+    with patch.dict(co.os.environ, {ENV: KEY}), contextlib.ExitStack() as held:
         for final in ("green", "red"):
             c, r, commit, outcomes, builds, reverts = setup("resume-closed-" + final)
             head = commit("published note")

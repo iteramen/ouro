@@ -33,6 +33,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 import types
@@ -75,15 +76,15 @@ atexit.register(_remove_tmp)
 failures = 0
 WORKFLOW_EXECUTOR_MODEL = False
 MODELED_WORKFLOW_SECTIONS = frozenset({
-    "sec_happy", "sec_branch_prefix", "sec_parts", "sec_trivial_merge", "sec_successor_triage", "sec_ship_person", "sec_findings_fix",
+    "sec_happy", "sec_branch_prefix", "sec_parts", "sec_trivial_merge", "sec_successor_triage", "sec_follow_up_triage", "sec_follow_up_merge", "sec_ship_person", "sec_findings_fix",
     "sec_catch_up", "sec_build_stop", "sec_brief", "sec_setup", "sec_builder_default",
-    "sec_developer_runtime", "sec_unchanged_finding", "sec_fix_now", "sec_ruled_out", "sec_review_cap", "sec_conflict",
+    "sec_developer_runtime", "sec_unchanged_finding", "sec_fix_now", "sec_ruled_out", "sec_manual_route", "sec_review_cap", "sec_conflict",
     "sec_gate_red", "sec_checks_running", "sec_head_lag", "sec_ready_run",
     "sec_check_flake", "sec_check_both_legs", "sec_no_pr_workflow", "sec_merge_refused", "sec_express", "sec_flow_tighten",
     "sec_express_base_moves", "sec_sync_conflict", "sec_sync_rebase_stops", "sec_spec_trust", "sec_review_none",
     "sec_copilot", "sec_resume", "sec_external", "sec_other_pr", "sec_manual",
     "sec_executable_acceptance", "sec_acceptance_review_corrections", "sec_coordination", "sec_gate_uncovered",
-    "sec_review_sandbox",
+    "sec_review_sandbox", "sec_overlap",
 })
 
 
@@ -362,6 +363,7 @@ from ouro import related as relatedmod  # noqa: E402
 from ouro import run as runmod  # noqa: E402
 from ouro import sh as shmod  # noqa: E402
 from ouro import triage as triagemod  # noqa: E402
+from ouro import worktrees as worktreesmod  # noqa: E402
 from ouro.worktrees import Tree  # noqa: E402
 
 
@@ -1263,6 +1265,47 @@ def sec_successor_triage():
                   and "blocked" in [x["name"] for x in s3["labels"]])
 
 
+def sec_follow_up_triage():
+    """A landing triages each issue its follow-up step filed with route `issue`, in number order, one line each with its verdict; an
+    `idea` and a `ledger` entry are not triaged, and a filed issue's failed triage does not fail the landing nor stop the next one."""
+    answer = {"verdict": "PROMOTE", "size": "S", "flow": "express", "doc_impact": "none", "comment": "Anchors resolve; one deliverable."}
+    anchored = "## What\nthing\n\n- `src/app.py` -- x -- \"def compute_total(items):\"\n"
+    for name in ("promote", "fails"):
+        c = happy_case("followuptriage" + name, policy="trivial-merge", table={
+            "_issue_1": issue(labels=("agent-ready", "trivial", "gates", "bug")),
+            "_issue_2": issue(2, ("gates", "umbrella"), title="Cleanup: gates"),
+            **{f"_issue_{m}": issue(m, ("needs-triage",), comments=[]) for m in (11, 12, 13)},
+            # filed out of number order: the issue-route items as issues 12 and 11, the idea between them as issue 13
+            "issue create *": {"Seq": [{"Out": "https://example.test/o/n/issues/12"}, {"Out": "https://example.test/o/n/issues/13"},
+                                       {"Out": "https://example.test/o/n/issues/11"}]}})
+        c.node("BUILD", {**BUILD, "residue": ["line one", "line two", "line three", "line four"]}, 1)
+        c.node("REVIEW", {**CLEAN, "residue": [{"item": "line one", "route": "issue", "reason": "data-loss"}, {"item": "line two", "route": "idea"},
+                                               {"item": "line three", "route": "ledger"}, {"item": "line four", "route": "issue", "reason": "data-loss"}]})
+        c.node("FOLLOWUP", {"issues": [{"item": k, "title": t, "body": anchored, "labels": ["gates", "bug"]}
+                                       for k, t in ((1, "Fix the helper"), (2, "Add the helper"), (3, "Cleanup: gates"), (4, "Fix the other helper"))]})
+        c.node("TRIAGE", answer)
+        if name == "fails":
+            c.node("TRIAGE", {**answer, "verdict": "MAYBE"}, 1)
+        code, out, err = c.ouro("run", "1", "--validate")
+        creates = [s for s in c.sigs() if s.startswith("issue create")]
+        filed = (len(creates) == 3 and "--label idea " in creates[1] and "needs-triage" not in creates[1]
+                 and any(s.startswith("issue comment 2 ") for s in c.sigs()))
+        untouched = ("follow-up #13" not in out and "follow-up #2" not in out and len(c.prompts("TRIAGE")) == 2
+                     and not any(x.startswith(("issue comment 13 ", "issue edit 13 ", "issue edit 2 ")) for x in c.wrote()))
+        if name == "promote":
+            check("a landing triages the two issues its follow-up filed with route `issue`, in number order, one verdict line each, "
+                  "and triages neither the idea nor the ledger entry",
+                  code == 0 and "done: #1 landed" in out and filed and untouched
+                  and 0 <= out.find("[11] follow-up #11: triage verdict PROMOTE") < out.find("[11] follow-up #12: triage verdict PROMOTE")
+                  and "agent-ready" in [x["name"] for x in c.issue_state(11)["labels"]])
+        else:
+            check("a filed follow-up's failed triage is reported on its line, the next filed issue is still triaged, and the landing exits 0",
+                  code == 0 and "done: #1 landed" in out and filed and untouched
+                  and "[11] follow-up #11: triage failed, the landing stands: node TRIAGE answered verdict 'MAYBE'" in out
+                  and "[11] follow-up #12: triage verdict PROMOTE" in out
+                  and "needs-triage" in [x["name"] for x in c.issue_state(11)["labels"]])
+
+
 def sec_trivial_merge():
     c = happy_case("trivialmerge", policy="trivial-merge", table={"_issue_1": issue(labels=("agent-ready", "trivial", "gates", "bug"))})
     code, out, err = c.ouro("run", "1")
@@ -1354,6 +1397,32 @@ def sec_trivial_merge():
           and "smoke the total" not in followup_brief(ca) + filings
           and not any("smoke the total" in c["body"] for c in ca.pr_comments() if c["body"].startswith("**Follow-ups filed**")))
     generation_cap_rows()
+
+
+def sec_manual_route():
+    """A residue item REVIEW routes `manual` joins the posted manual acceptance and is filed nowhere."""
+    smoke = "the GUI smoke of the total has not been run"
+    cm = happy_case("manualroute", policy="trivial-merge", table={"_issue_1": issue(labels=("agent-ready", "trivial", "gates", "bug")),
+                                                                  "_issue_2": issue(2, ("gates", "umbrella"), title="Cleanup: gates")})
+    cm.node("BUILD", {**BUILD, "residue": ["a below-floor line", smoke], "manual_acceptance": ["smoke the total on the bench by hand"]}, 1)
+    cm.node("REVIEW", {**CLEAN, "residue": [{"item": "a below-floor line", "index": 1, "route": "ledger"},
+                                            {"item": smoke, "index": 2, "route": "manual"}]})
+    cm.node("FOLLOWUP", {"issues": []})
+    code, out, err = cm.ouro("run", "1")
+    code2, out2, err2 = cm.ouro("run", "1")
+    accepted = [c["body"] for c in cm.issue_state(1)["comments"] if c["body"].startswith("**Manual acceptance**")]
+    filings = "\n".join(c["sig"] + (c["body"] or "") for c in cm.calls() if c["sig"].startswith(("issue create", "issue comment 2")))
+    posted = "\n".join(c["body"] for c in cm.pr_comments() if c["body"].startswith("**Follow-ups filed**"))
+    check("a residue item REVIEW routes `manual` is posted in the one `**Manual acceptance**` comment beside BUILD's line, a resume "
+          "posting none again, and is neither handed to FOLLOW-UP nor filed; the ledger item beside it still files",
+          code == 0 and code2 == 0 and len(accepted) == 1
+          and "- smoke the total on the bench by hand\n" in accepted[0] and f"- {smoke}\n" in accepted[0]
+          and "a below-floor line" in followup_brief(cm) and "a below-floor line" in filings
+          and smoke not in followup_brief(cm) + filings + posted)
+    fr = recmod.filing_route
+    check("filing_route: a residue item routed `manual` stands on any generation; an L finding routed `manual` is an `issue`",
+          [fr({"item": "x", "route": "manual"}), fr({"item": "x", "route": "manual"}, True), fr({**finding("L"), "route": "manual"})[0]]
+          == [("manual", ""), ("manual", ""), "issue"])
 
 
 def generation_cap_rows():
@@ -2714,6 +2783,70 @@ def sec_fix_round_scope():
                       for row in json.loads(receipt.read_text())['results']))
 
 
+def follow_up_merge_case(name, routes, answer, table=None):
+    """A landing whose residue items carry `routes` and whose FOLLOWUP node answers `answer`."""
+    mc = happy_case(name, policy="trivial-merge", table={"_issue_1": issue(labels=("agent-ready", "trivial", "gates", "bug")), **(table or {})})
+    lines = [f"line {w}" for w in ("one", "two", "three", "four")[:len(routes)]]
+    mc.node("BUILD", {**BUILD, "residue": lines}, 1)
+    mc.node("REVIEW", {**CLEAN, "residue": [{"item": x, "index": i, "route": r, "reason": "data-loss" if r == "issue" else ""}
+                                            for i, (x, r) in enumerate(zip(lines, routes), 1)]})
+    mc.node("FOLLOWUP", {"issues": answer})
+    code, out, err = mc.ouro("run", "1", "--validate")
+    filed = [c["body"] or "" for c in mc.calls() if c["sig"].startswith("issue create")]
+    return mc, code, out, filed, [c["body"] for c in mc.pr_comments() if c["body"].startswith("**Follow-ups filed**")]
+
+
+def sec_follow_up_merge():
+    _, code, out, filed, posted = follow_up_merge_case("followupmerge", ("issue", "issue"),
+                                                        [{"item": 1, "title": "Fix the shared helper", "body": "- one defect\n", "labels": ["gates"], "merged": [2]}])
+    check("follow-up merge: two `issue` leftovers answered as one entry file one issue whose body names both",
+          code == 0 and len(filed) == 1 and "This issue covers these leftovers of the landing:\n\n- line one\n- line two\n" in filed[0])
+    check("follow-up merge: the comment lists the issue once and names both leftovers under it",
+          len(posted) == 1 and posted[0].count("(route: issue)") == 1 and "(route: issue)\n  - merges: line one\n  - merges: line two\n" in posted[0]
+          and "Merges refused" not in posted[0])
+    check("follow-up merge: the comment's reader reads one filed entry, the covered leftovers with it",
+          len(posted) == 1 and recmod.filed_follow_ups(posted[0]) == [next(x for x in posted[0].splitlines() if x.startswith("- "))[2:]
+                                                                      + "\n  - merges: line one\n  - merges: line two"])
+    mi, code, out, filed, posted = follow_up_merge_case("followupmergeidea", ("issue", "idea"),
+                                                        [{"item": 1, "title": "Fix the helper", "body": "- a line\n", "labels": ["gates"], "merged": [2]},
+                                                         {"item": 2, "title": "Add the helper", "body": "- a line\n", "labels": ["gates"]}])
+    creates = [s for s in mi.sigs() if s.startswith("issue create")]
+    check("follow-up merge across routes: refused, and the `issue` and the `idea` are each filed under their own route",
+          code == 0 and len(creates) == 2 and creates[0].endswith("--label needs-triage --label gates") and creates[1].endswith("--label idea --label gates")
+          and len(posted) == 1 and "\n\nMerges refused:\n- line two: merged into item 1, refused: only `issue` items merge" in posted[0]
+          and "item 1 `issue`, so it is filed on its own" in posted[0]
+          and "merges:" not in posted[0] and "refused (only `issue` items merge" in out)
+    _, code, out, filed, posted = follow_up_merge_case("followupmergeoutside", ("issue", "issue"),
+                                                        [{"item": 1, "title": "Fix the helper", "body": "- a line\n", "labels": ["gates"], "merged": [5]}])
+    check("follow-up merge naming an item outside the handed list: refused with a line, and both handed leftovers are still filed",
+          code == 0 and len(filed) == 2 and "line two" in filed[1] and not any("covers these leftovers" in b for b in filed)
+          and len(posted) == 1 and "- item '5': merged into item 1, refused: it names no handed leftover, so nothing merges" in posted[0] and posted[0].count("(route: issue)") == 2)
+    mr, code, out, filed, posted = follow_up_merge_case(
+        "followupmergeresume", ("issue", "issue", "issue", "issue"),
+        [{"item": 1, "title": "Fix the helper", "body": "- a line\n", "labels": ["gates"], "merged": [2]},
+         {"item": 3, "title": "Fix the other helper", "body": "- a line\n", "labels": ["gates"], "merged": [4, 9]}],
+        {"issue create *": {"Seq": [{"Out": "https://example.test/o/n/issues/98"}, {"Exit": 1, "Out": "HTTP 502"}, {"Out": "https://example.test/o/n/issues/99"}]}})
+    code, out, err = mr.ouro("run", "1", "--validate")
+    filed = [c["body"] or "" for c in mr.calls() if c["sig"].startswith("issue create")]
+    posted = [c["body"] for c in mr.pr_comments() if c["body"].startswith("**Follow-ups filed**")]
+    check("follow-up merge across a resume: the unfiled merged item keeps the leftovers it covers, and the resume's comment names both merges and the refusal",
+          code == 0 and len(filed) == 3 and "- line three\n- line four\n" in filed[2] and len(posted) == 2
+          and "issues/98 (route: issue)\n  - merges: line one\n  - merges: line two\n" in posted[1]
+          and "issues/99 (route: issue)\n  - merges: line three\n  - merges: line four\n" in posted[1]
+          and "Merges refused:\n- item '9'" in posted[1])
+    handed = [{"text": f"line {w}", "route": "issue", "reason": ""} for w in ("one", "two", "three")]
+    items, refused = runmod.Run.written(handed, [{"item": 1, "title": "T1", "merged": [2, 2]}])
+    check("follow-up merge naming one item twice: one merge, no refusal line",
+          len(items) == 2 and items[0]["covers"] == ["line one", "line two"] and refused == [])
+    items, refused = runmod.Run.written(handed, [{"item": 1, "title": "T1", "merged": [2]}], skip={2: "resolved"})
+    check("follow-up merge naming an item answered resolved: refused with a line saying it is resolved, not filed",
+          [i.get("covers") for i in items] == [None, None]
+          and refused == ["line two: merged into item 1, refused: it was answered resolved, so it is resolved, not filed"])
+    items, refused = runmod.Run.written(handed, [{"item": 1, "title": "T1", "merged": [2]}, {"item": 3, "title": "T3", "merged": [2]}])
+    check("follow-up merge naming an item another entry merged: the refusal line says the item it is merged into",
+          len(items) == 2 and refused == ["line two: merged into item 3, refused: one of them is merged into item 1 already, so it is merged into item 1"])
+
+
 def sec_brief():
     body = ISSUE_BODY.replace("Fix the total.", "Fix the total; `python3 tools/prose.py` is only prose.\n\n## Acceptance\n`python3 tests/x.Tests.py` passes; `ls -la` is only prose.")
     c = happy_case("briefcmds", table={"_issue_1": issue(body=body)})
@@ -2824,6 +2957,88 @@ def sec_ready_run():
                       first is not None and any(s.startswith("run list") for s in after[first:]) and "watching again" in out)
         check(f"{mode}: a head where no new run starts is not watched again: fewer run list reads after the ready",
               lists["none"] < lists["new"] and (mode == "local" or lists["none"] == 0))
+    for bucket in ("pass", "fail"):
+        late = [{"name": "ci", "bucket": bucket}, {"name": "review", "bucket": "pending"}]
+        seq = [{"Out": [{"name": "ci", "bucket": "pass"}]}, {"Out": late}]
+        key = "pr checks 7 --json name,bucket"
+        c = happy_case(f"ready-late-{bucket}", binding=ci, table={"_issue_1": issue(), key: {"Seq": seq}})
+        c.real_executor = True
+        code, out, err = c.ouro("run", "1")
+        sigs = c.sigs()
+        ready_at = next(i for i, s in enumerate(sigs) if s.startswith("pr ready"))
+        check(f"late review with ci {bucket}: two reads after Ready, no recommendation or merge",
+              sum(s.startswith(key) for s in sigs[ready_at:]) == 2
+              and not any(b["body"].startswith("**Ready for merge**") for b in c.pr_comments())
+              and not any(s.startswith("pr merge") for s in sigs))
+        if bucket == "pass":
+            check("a pending review first seen at decision waits with resume instructions",
+                  code == 0 and "review (pending)" in out and "invoke `run 1` again" in out)
+        else:
+            check("a pending review cannot hide a failed check", code == 1 and "ci (fail)" in err)
+
+
+def sec_ready_checks():
+    """ship.ready_checks: draft heads wait for the other checks alone, and the slow check counts only from a run started after
+    the newest ready event. The stand-in's `slow` row from a head's draft days never counts; `_ready_runs` concludes the run each
+    ready event starts."""
+    binding = BINDING.format(policy="merge-on-green", review="adversarial-review").replace(
+        "[ship]\n", '[ship]\nvalidation="ci"\nvalidation_checks=["ci", "slow"]\nready_checks=["slow"]\n').replace(
+        'ci = "echo SKIP: the checks cannot run this gate"', 'ci = "echo repository CI owns this gate"')
+
+    def fixed(k):
+        return {**BUILD, "subject": f"fix(app): round {k}", "writes": {"src/app.py": f"def compute_total(items):\n    return sum(items) + {k}\n"}}
+
+    def readies(c):
+        return [s for s in c.sigs() if s.startswith("pr ready")]
+
+    def events(c):
+        p = c.state / "ready.json"
+        return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else []
+
+    def landed_head(c):
+        return git(c.origin, "rev-parse", "refs/pull/7/head")
+
+    # A slow check that never concludes on a draft head: a draft head that waited for it would never reach review.
+    c = Case("ready-checks-once", binding=binding, table={"_ready_check": "slow", "_ready_draft": "IN_PROGRESS", "_ready_runs": ["SUCCESS"]})
+    c.real_executor = True
+    for k in (1, 2, 3):
+        c.node("BUILD", fixed(k), k)
+    c.node("REVIEW", {**CLEAN, "verdict": "FINDINGS", "findings": [finding("H")]}, 1)
+    c.node("REVIEW", {**CLEAN, "verdict": "FINDINGS", "findings": [finding("M", "the total is off by one")]}, 2)
+    c.node("REVIEW", CLEAN, 3)
+    code, out, err = c.ouro("run", "1")
+    seen = events(c)
+    check("two fix rounds: three draft heads wait for `ci` alone, and the slow check is waited for once, on the head marked ready",
+          code == 0 and "done: #1 landed" in out and len(c.prompts("BUILD")) == 3 and len(c.prompts("REVIEW")) == 3
+          and readies(c) == ["pr ready 7"] and len(seen) == 1 and seen[0]["head"] == landed_head(c)
+          and "no successful run started after the ready event" not in out)
+
+    for draft in ("SUCCESS", "SKIPPED"):
+        c = happy_case("ready-checks-stale-" + draft.lower(), binding=binding, table={"_ready_check": "slow", "_ready_draft": draft})
+        c.real_executor = True
+        code, out, err = c.ouro("run", "1")
+        check(f"a slow check {draft.lower()} before the ready event does not count: the Ready head waits, nothing merged",
+              code == 0 and readies(c) == ["pr ready 7"] and c.pr()["isDraft"] is False
+              and "`slow` has no successful run started after the ready event" in out
+              and not any(s.startswith("pr merge") for s in c.sigs()))
+        c.set_table({"_issue_1": issue(), "_ready_check": "slow", "_ready_draft": draft, "_ready_runs": ["SUCCESS"]})
+        code, out, err = c.ouro("run", "1")
+        check(f"({draft.lower()}) the run the ready event started passes: the resume lands with no second ready and no rebuild",
+              code == 0 and "done: #1 landed" in out and readies(c) == ["pr ready 7"] and len(c.prompts("BUILD")) == 1)
+
+    c = Case("ready-checks-red", binding=binding, table={"_ready_check": "slow", "_ready_draft": "SUCCESS", "_ready_runs": ["FAILURE", "SUCCESS"]})
+    c.real_executor = True
+    c.node("BUILD", fixed(1), 1)
+    c.node("BUILD", fixed(2), 2)
+    c.node("REVIEW", CLEAN, 1)
+    c.node("REVIEW", CLEAN, 2)
+    code, out, err = c.ouro("run", "1")
+    seen = events(c)
+    fix_brief = (c.nodes / "BUILD.2.prompt.txt").read_text(encoding="utf-8") if (c.nodes / "BUILD.2.prompt.txt").is_file() else ""
+    check("a slow check failing after the ready event: back to draft, a fix round with re-review, ready again, landed",
+          code == 0 and "done: #1 landed" in out and readies(c) == ["pr ready 7", "pr ready 7 --undo", "pr ready 7"]
+          and "ship.ready_checks failed" in fix_brief and "`slow` (failure" in fix_brief
+          and len(c.prompts("REVIEW")) == 2 and len(seen) == 2 and seen[0]["head"] != seen[1]["head"] == landed_head(c))
 
 
 def sec_head_lag():
@@ -2966,8 +3181,9 @@ def sec_check_flake():
     for name, bucket in (("decidered", "fail"), ("decidecancel", "cancel"), ("decidepending", "pending")):
         cd = happy_case(name, table={"_issue_1": issue(), "_checks_extra": [{"name": "pc-sim", "bucket": bucket}]})
         code, out, err = cd.ouro("run", "1")
-        check(f"a head whose pc-sim check is {bucket} at the merge decision: exit 1 naming it, no Ready for merge, no merge",
-              code == 1 and f"pc-sim ({bucket})" in err and not any(b["body"].startswith("**Ready for merge**") for b in cd.pr_comments())
+        expected, message = (0, out) if bucket == "pending" else (1, err)
+        check(f"a head whose pc-sim check is {bucket} at the merge decision: exit {expected} naming it, no Ready for merge, no merge",
+              code == expected and f"pc-sim ({bucket})" in message and not any(b["body"].startswith("**Ready for merge**") for b in cd.pr_comments())
               and not any(s.startswith("pr merge") for s in cd.sigs()))
     c6 = happy_case("startupfail", table={"_issue_1": issue(), "_runs": [["startup_failure"]]})
     code, out, err = c6.ouro("run", "1")
@@ -3580,8 +3796,15 @@ def sec_triage_fired_trigger():
     def waits(line):
         return (f"The body's first line, `{line}`, names #62, and #62 has landed (#62 is closed as completed), but the line does not say "
                 "only that #62 lands, so it stays in place: the owner clears it once its event has happened.")
+    crossrepo = "**Unblocks when:** other-repo#7 lands and #62 is merged"
+    ownerrepo = "**Unblocks when:** owner/repo#7 lands and #62 is merged"
+    url = "**Unblocks when:** https://github.com/o/r/issues/7 lands and #62 is merged"
+    def another(line):
+        return (f"The body's first line, `{line}`, names #62 and another reference, and #62 has landed (#62 is closed as completed), but "
+                "the driver clears only a line that names exactly one issue, so it stays in place: the owner clears it once its event has happened.")
     notes = {"unread": "#62, whose read failed", "unreadclosers": "#62, closed as no reason, whose closing pull requests are unreadable",
-             "reporting": waits(reporting), "week": waits(week)}
+             "reporting": waits(reporting), "week": waits(week),
+             "crossrepo": another(crossrepo), "ownerrepo": another(ownerrepo), "url": another(url)}
     for name, line, extra, fires in (
             ("completed", "**Unblocks when:** #62 is merged", lambda tip: {"_issue_62": closed}, "#62 is closed as completed"),
             ("seam", "**Unblocks when:** #62 lands the seam", lambda tip: {"_issue_62": closed}, "#62 is closed as completed"),
@@ -3597,6 +3820,9 @@ def sec_triage_fired_trigger():
             ("notplanned", "**Unblocks when:** #62 is merged",
              lambda tip: {"_issue_62": {**closed, "stateReason": "NOT_PLANNED"}, "_closers_62": merged(tip)}, None),
             ("otherrefs", "**Unblocks when:** the vendor ships v2 (see o/#62, v1.#62, x-#62)", lambda tip: {"_issue_62": closed}, None),
+            ("crossrepo", crossrepo, lambda tip: {"_issue_62": closed}, None),
+            ("ownerrepo", ownerrepo, lambda tip: {"_issue_62": closed}, None),
+            ("url", url, lambda tip: {"_issue_62": closed}, None),
             ("offdefault", "**Unblocks when:** #62 is merged", lambda tip: {"_issue_62": unclosed}, None),
             ("unreadclosers", "**Unblocks when:** #62 is merged",
              lambda tip: {"_issue_62": unclosed, "api graphql *ClosedEvent*": {"Exit": 1, "Out": "HTTP 502"}}, None),
@@ -5363,6 +5589,196 @@ def sec_lane():
     git(c.main, "commit", "-qam", "fix(app): this issue\n\nFixes #1")
     code, out, err = c.ouro("run", "1", "--dry-run")
     check("one commit without this issue's Fixes line among the ahead commits keeps the refusal", code == 0 and "not taken, the main checkout's HEAD is not origin/master" in out)
+
+
+def in_parallel(*calls):
+    """Start every call at the same moment, each in its own thread; what each returned, or the exception it raised."""
+    gate = threading.Barrier(len(calls))
+
+    def one(call):
+        gate.wait(30)
+        try:
+            return call()
+        except (shmod.DriverError, shmod.Refused) as ex:
+            return ex
+    with concurrent.futures.ThreadPoolExecutor(len(calls)) as pool:
+        return list(pool.map(one, calls))
+
+
+def second_run(c, table):
+    """The world of another run in `c`'s clone: the same main checkout and origin, its own gh state, table and node answers."""
+    other = Case.__new__(Case)
+    other.name, other.root, other.main, other.origin = c.name + "-other", c.root / "other", c.main, c.origin
+    other.state, other.nodes = other.root / "state", other.root / "nodes"
+    for d in (other.state, other.nodes):
+        d.mkdir(parents=True)
+    other.set_table({"_pr_number": 8, **table})
+    other.node("REVIEW", CLEAN)
+    return other
+
+
+def overlapping(cases, extra=None, flags=()):
+    """`ouro run` 1, 2, ... of `cases`, started together: each one's exit code and output."""
+    results = in_parallel(*[lambda n=n, c=c: sh(sys.executable, *cases[0].ouro_entry(), "run", str(n), *flags, cwd=c.main, env=c.env(extra))
+                            for n, c in enumerate(cases, 1)])
+    for code, out, err in results:
+        print("    | " + (out + err).strip().replace("\n", "\n    | ")[-3000:])
+    return [(code, out + err) for code, out, err in results]
+
+
+def worktree_setup_rows():
+    """The worktree setup and the branch fetch while another process in the clone uses the same git config and refs."""
+    from unittest import mock
+    c = Case("overlapsetup")
+    ob = shmod.load_binding_module()
+    envs = []
+
+    def run_on(branch):
+        env = shmod.Env(c.main, ob, ob.load(c.main / ".claude/ouro.toml"), False)
+        envs.append(env)
+        r = runmod.Run(env, 1, None, runmod.RunOptions())
+        r.branch, r.dirname, r.k = "gates/" + branch, branch, None
+        r.tree = r.issue_tree()
+        return r
+
+    def failed(r):
+        return in_parallel(r.ensure_worktree)[0]
+    try:
+        with mock.patch.dict(os.environ, {"OURO_NODE_STUB": str(c.nodes)}):
+            git(c.main, "push", "-q", "origin", "master:refs/heads/gates/pushed")
+            lock = c.main / ".git" / "config.lock"
+            lock.touch()
+            try:
+                held = [(branch, failed(run_on(branch))) for branch in ("fresh", "pushed")]
+            finally:
+                lock.unlink()
+            check(f"a worktree is added, from the default branch and from origin's branch, while .git/config is locked: {held}",
+                  all(why is None for _, why in held) and all((c.main / ".claude/worktrees" / b / ".git").exists() for b, _ in held))
+            lost = [x for k in range(12) for x in in_parallel(run_on(f"a{k}").ensure_worktree, run_on(f"b{k}").ensure_worktree) if x]
+            check(f"two worktree setups started at the same moment both succeed, twelve times over: {lost}", lost == [])
+
+            # The other run's whole fetch happens inside this one's, between its read of the tracking ref and its update of it.
+            clone, moved, hook = c.root / "clone", c.root / "moved", c.root / "other_fetch.py"
+            git(c.root, "clone", "-q", "-b", "gates/pushed", str(c.origin), str(clone))
+            (clone / "docs" / "note.md").write_text("moved\n", encoding="utf-8")
+            git(clone, "commit", "-qam", "origin moves the branch")
+            git(clone, "push", "-q", "origin", "gates/pushed")
+            tip = git(clone, "rev-parse", "HEAD")
+            hook.write_text("import os, pathlib, subprocess, sys\n"
+                            f"moved = pathlib.Path({str(moved)!r})\n"
+                            "if not moved.exists():\n"
+                            "    moved.touch()\n"
+                            "    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_') or k.startswith('GIT_CONFIG_')}\n"
+                            f"    subprocess.run(['git', '-C', {str(c.main)!r}, 'fetch', '-q', 'origin'], env=env, check=True,\n"
+                            "                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)\n"
+                            "sys.exit(subprocess.run(sys.argv[1:]).returncode)\n", encoding="utf-8")
+            config = c.root / "gitconfig"
+            git(c.root, "config", "--file", str(config), "uploadpack.packObjectsHook",
+                f'"{pathlib.Path(sys.executable).as_posix()}" "{hook.as_posix()}"')
+            with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(config)}):
+                got = in_parallel(run_on("pushed").fetch_branch)[0]
+            check(f"a branch fetch that loses the tracking ref to another run's fetch is run once more and succeeds: {got}",
+                  got is True and moved.exists() and git(c.main, "rev-parse", "refs/remotes/origin/gates/pushed") == tip)
+    finally:
+        for env in envs:
+            env.close()
+
+
+def held_main_rows():
+    """A direct run while another run holds the main checkout: a fresh one goes on as express, one already published refuses."""
+    fresh = lane_case("overlaplaneheld")
+    fresh.node("BUILD", {**NOTE_BUILD, "_run": ["python3 gates/doc_gate.py"]})
+    published = lane_case("overlaplanepublished", table=run_rows("failure", "failure"))
+    trace = {"issue": 1, "execution": "a" * 32, "parent": None}
+    for stage, subject in (("parent", "edit the note\n\nFixes #1"), ("fix", "edit it again\n\nFixes #1"), ("revert", "Revert the direct commits for #1")):
+        published.write("docs/note.md", {"parent": "one\n", "fix": "two\n", "revert": "note\n"}[stage])
+        record = json.dumps({**trace, "stage": stage, "base": git(published.main, "rev-parse", "HEAD")}, sort_keys=True)
+        git(published.main, "commit", "-qam", f"{subject}\n\nOuro-Direct: {record}")
+        trace["parent"] = git(published.main, "rev-parse", "HEAD")
+    git(published.main, "push", "-q", "origin", "master")
+    ob = shmod.load_binding_module()
+    for c in (fresh, published):
+        tip = git(c.origin, "rev-parse", "master")
+        holder = shmod.Env(c.main, ob, ob.load(c.main / ".claude/ouro.toml"), False)
+        try:
+            assert worktreesmod.hold_main(holder) is None
+            code, out, err = c.ouro("run", "1", *(("--validate",) if c is fresh else ()))
+        finally:
+            holder.close()
+        same = git(c.origin, "rev-parse", "master") == tip == git(c.main, "rev-parse", "HEAD") and git(c.main, "status", "--porcelain") == ""
+        if c is fresh:
+            check("a fresh direct run that finds the main checkout held builds in a worktree and opens a pull request",
+                  code == 0 and "[2a] direct: not taken, another run holds the main checkout" in out and same
+                  and c.pr() is not None and "worktrees" in c.node_call("BUILD")["cwd"])
+        else:
+            check("a resumed run whose direct commits are published refuses while the main checkout is held, and changes nothing",
+                  code == 2 and "is left as it is: another run holds the main checkout" in err and same and c.wrote() == [])
+    code, out, err = published.ouro("run", "1")
+    check("once the holder is gone the same run takes the publication up again and ends in its stop",
+          code == 3 and len(stops_of(published)) == 1 and "needs-ruling" in labels_of(published))
+
+
+def sec_overlap():
+    """Two runs of different issues in one clone at the same time."""
+    worktree_setup_rows()
+    held_main_rows()
+
+    # repo.setup runs right after the worktree add: it holds each run there until the other has its worktree too.
+    hold = ("import os, pathlib, sys, time\n"
+            "held = pathlib.Path(os.environ['SETUP_HELD'])\n"
+            "(held / os.path.basename(os.getcwd())).touch()\n"
+            "end = time.monotonic() + 120\n"
+            "while len(list(held.glob('[12]-*'))) < 2:\n"
+            "    if time.monotonic() > end:\n"
+            "        sys.exit('the other run never had its worktree: ' + str(os.listdir(held)))\n"
+            "    time.sleep(.05)\n")
+    binding = BINDING.format(policy="trivial-merge", review="adversarial-review").replace("[labels]", 'setup = "python3 gates/setup.py"\n[labels]')
+    labels = ("agent-ready", "trivial", "gates", "bug")
+    one = happy_case("overlapruns", binding=binding, files={"gates/setup.py": hold},
+                     table={"_issue_1": issue(labels=labels), "_merge_onto_base": True})
+    two = second_run(one, {"_issue_2": issue(2, labels=labels, title="Fix the note"), "_merge_onto_base": True})
+    two.node("BUILD", {**BUILD, "subject": "fix(note): edit the note", "writes": {"docs/note.md": "note, edited\n"}})
+    held = one.root / "held"
+    held.mkdir()
+    results = overlapping([one, two], {"SETUP_HELD": str(held)})
+    log = git(one.origin, "log", "--format=%s", "master").splitlines()
+    check("two whole runs that held their worktrees at the same time both land: exit 0 each",
+          [code for code, _ in results] == [0, 0] and all(f"done: #{n} landed" in out for n, (_, out) in enumerate(results, 1))
+          and {"1-fix-the-total", "2-fix-the-note"} <= {p.name for p in held.iterdir()})
+    check("origin's default branch has both changes, one commit each",
+          sorted(log) == sorted(["init", "fix(app): sum the items (#7)", "fix(note): edit the note (#8)"])
+          and "+ 0" in git(one.origin, "show", "master:src/app.py") and git(one.origin, "show", "master:docs/note.md") == "note, edited")
+    check("neither run leaves a branch or a worktree behind", one.branches() == ["master"]
+          and git(one.main, "for-each-ref", "--format=%(refname:short)", "refs/heads/") == "master"
+          and list((one.main / ".claude" / "worktrees").iterdir()) == [])
+
+    try:
+        runmod.validation.check_platform()
+    except shmod.DriverError:
+        print("SKIP: two overlapping direct runs need inline caller execution (native Linux); the held-checkout rows above ran")
+        return
+    # The lane's own check cannot pass before a worktree exists, so the run in the lane is still there when the other one asks for it.
+    wait = ("import pathlib, subprocess, sys, time\n"
+            "common = subprocess.check_output(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], encoding='utf-8').strip()\n"
+            "trees, end = pathlib.Path(common).parent / '.claude' / 'worktrees', time.monotonic() + 120\n"
+            "while not (trees.is_dir() and any(trees.iterdir())):\n"
+            "    if time.monotonic() > end:\n"
+            "        sys.exit('no other run made a worktree')\n"
+            "    time.sleep(.05)\n")
+    one = lane_case("overlaplanes", files={"gates/doc_gate.py": wait, "docs/other.md": "other\n"})
+    body = DIRECT_BODY.replace("docs/note.md", "docs/other.md")
+    two = second_run(one, {"_issue_2": issue(2, body=body, title="Add the other note"), **UNPROTECTED})
+    for c, path in ((one, "docs/note.md"), (two, "docs/other.md")):
+        c.node("BUILD", {**BUILD, "subject": f"docs: edit {path}", "writes": {path: "edited\n"}, "_run": ["python3 gates/doc_gate.py"]})
+    results = overlapping([one, two], flags=["--validate"])
+    lanes = ["not taken, another run holds the main checkout" not in out for _, out in results]
+    landed = git(one.origin, "log", "--format=%s", "master").splitlines()
+    check("of two direct runs at the same time one uses the main checkout and lands, the other goes on from a worktree to a pull request",
+          [code for code, _ in results] == [0, 0] and sorted(lanes) == [False, True]
+          and landed == ["docs: edit " + ("docs/note.md" if lanes[0] else "docs/other.md"), "init"]
+          and [c.pr() is None for c in (one, two)] == lanes)
+    check("the main checkout ends clean on the default branch at the landed commit", git(one.main, "status", "--porcelain") == ""
+          and git(one.main, "rev-parse", "--abbrev-ref", "HEAD") == "master" and git(one.main, "rev-parse", "HEAD") == git(one.origin, "rev-parse", "master"))
 
 
 def sec_live():
@@ -7158,9 +7574,9 @@ def sec_ci_validation():
 
 
 # Heaviest first, by the slower CI leg's section time: the pool starts sections in this order.
-SECTIONS = [("run: issue coordination", sec_coordination), ("run: a fix round's gates and OUTSIDE findings", sec_fix_round_scope), ("run: a leftover routed `ruled-out`", sec_ruled_out), ("run: lane outcomes", sec_lane), ("run: flake and real check failure", sec_check_flake), ("run: both legs of a check failed", sec_check_both_legs), ("run: coordination resume controls", sec_coordination_resume), ("run: execution evidence", sec_execution_evidence), ("run: external reader", sec_external), ("run: validation handoff", sec_validation_handoff), ("run: a reused worktree catches up", sec_catch_up), ("run: Copilot", sec_copilot), ("run: direct PR authority", sec_lane_pr_authority), ("run: an unmoved finding", sec_unchanged_finding), ("run: the fix-now round", sec_fix_now), ("run: review findings and the fix round", sec_findings_fix), ("triage: the TRIAGE node", sec_triage), ("triage: a fired unblock trigger", sec_triage_fired_trigger), ("triage: a new file no gate selects", sec_triage_new_files),("triage: a landing in flight", sec_triage_landing_in_flight),("run: full class gates by paths", sec_full_paths),
-            ("run: manual steps", sec_manual), ("run: executable acceptance", sec_executable_acceptance), ("run: review none and size tightening", sec_review_none), ("run: CI validation authority", sec_ci_validation), ("run: a conflict with the base", sec_conflict), ("run: no pull_request workflow", sec_no_pr_workflow), ("run: validation inheritance", sec_validation_inheritance), ("run: a pending validation the binding no longer grants", sec_validation_gate_removed), ("run: a cross-host validation hand-off", sec_cross_host_handoff),("run: the builder default", sec_builder_default), ("run: repo.setup in each new worktree", sec_setup), ("run: review cap", sec_review_cap), ("run: a pull request head GitHub serves late", sec_head_lag), ("run: a run the ready event starts", sec_ready_run),("run: sync conflict", sec_sync_conflict), ("run: rebase sync stops", sec_sync_rebase_stops), ("run: another branch's pull request", sec_other_pr),
-            ("run: BUILD stop", sec_build_stop), ("run: merge refused", sec_merge_refused), ("run: flow tightens", sec_flow_tighten), ("run: acceptance review corrections", sec_acceptance_review_corrections), ("run: parts", sec_parts), ("run: local worktree cleanup", sec_worktree_cleanup), ("run: direct lane", sec_direct), ("run: developer runtime", sec_developer_runtime), ("run: trivial-merge", sec_trivial_merge), ("run: a landing triages its blocked successors", sec_successor_triage), ("run: a developer's [[ship.person]] entry", sec_ship_person), ("run: resume from the tracker", sec_resume), ("run: express base moves", sec_express_base_moves), ("run: an acceptance command no node can run", sec_uncovered_commands), ("run: spec trust", sec_spec_trust), ("run: the BUILD brief's commands", sec_brief),
+SECTIONS = [("run: issue coordination", sec_coordination), ("run: a fix round's gates and OUTSIDE findings", sec_fix_round_scope), ("run: follow-up leftovers merged into one issue", sec_follow_up_merge),("run: a leftover routed `ruled-out`", sec_ruled_out), ("run: a leftover routed `manual`", sec_manual_route),("run: lane outcomes", sec_lane), ("run: flake and real check failure", sec_check_flake), ("run: both legs of a check failed", sec_check_both_legs), ("run: coordination resume controls", sec_coordination_resume), ("run: execution evidence", sec_execution_evidence), ("run: external reader", sec_external), ("run: validation handoff", sec_validation_handoff), ("run: a reused worktree catches up", sec_catch_up), ("run: Copilot", sec_copilot), ("run: direct PR authority", sec_lane_pr_authority), ("run: an unmoved finding", sec_unchanged_finding), ("run: the fix-now round", sec_fix_now), ("run: review findings and the fix round", sec_findings_fix), ("triage: the TRIAGE node", sec_triage), ("triage: a fired unblock trigger", sec_triage_fired_trigger), ("triage: a new file no gate selects", sec_triage_new_files),("triage: a landing in flight", sec_triage_landing_in_flight),("run: full class gates by paths", sec_full_paths),
+            ("run: manual steps", sec_manual), ("run: executable acceptance", sec_executable_acceptance), ("run: review none and size tightening", sec_review_none), ("run: CI validation authority", sec_ci_validation), ("run: a conflict with the base", sec_conflict), ("run: no pull_request workflow", sec_no_pr_workflow), ("run: validation inheritance", sec_validation_inheritance), ("run: a pending validation the binding no longer grants", sec_validation_gate_removed), ("run: a cross-host validation hand-off", sec_cross_host_handoff),("run: the builder default", sec_builder_default), ("run: repo.setup in each new worktree", sec_setup), ("run: review cap", sec_review_cap), ("run: a pull request head GitHub serves late", sec_head_lag), ("run: a run the ready event starts", sec_ready_run), ("run: ship.ready_checks", sec_ready_checks),("run: sync conflict", sec_sync_conflict), ("run: rebase sync stops", sec_sync_rebase_stops), ("run: another branch's pull request", sec_other_pr),
+            ("run: BUILD stop", sec_build_stop), ("run: merge refused", sec_merge_refused), ("run: flow tightens", sec_flow_tighten), ("run: acceptance review corrections", sec_acceptance_review_corrections), ("run: parts", sec_parts), ("run: local worktree cleanup", sec_worktree_cleanup), ("run: two runs in one clone", sec_overlap),("run: direct lane", sec_direct), ("run: developer runtime", sec_developer_runtime), ("run: trivial-merge", sec_trivial_merge), ("run: a landing triages its blocked successors", sec_successor_triage), ("run: a landing triages the issues its follow-up filed", sec_follow_up_triage), ("run: a developer's [[ship.person]] entry", sec_ship_person), ("run: resume from the tracker", sec_resume), ("run: express base moves", sec_express_base_moves), ("run: an acceptance command no node can run", sec_uncovered_commands), ("run: spec trust", sec_spec_trust), ("run: the BUILD brief's commands", sec_brief),
             ("triage: anchor promotion preflight", sec_triage_anchor_preflight), ("run: not agent-ready", sec_not_ready), ("run: preflight", sec_preflight), ("run: ship.review_sandbox", sec_review_sandbox),("run: happy path, resume, owner merge", sec_happy), ("run: dead anchor", sec_dead_anchor), ("run: a landed part's anchors", sec_part_anchor),("run: branch_prefix", sec_branch_prefix), ("run: red gate", sec_gate_red), ("run: a bug fix's base check", sec_base_check),("run: checks still running", sec_checks_running), ("run: direct lane guards", sec_lane_guards), ("run: express", sec_express), ("run: symlinked worktrees directory", sec_worktree_symlink), ("triage: publication ordering", sec_triage_publication), ("run: gate uncovered", sec_gate_uncovered), ("triage: checkpoint exit", sec_triage_checkpoint_exit), ("run: --dry-run", sec_dry_run),
             ("run: node garbage", sec_node_garbage), ("run: shape finding", sec_shape), ("pure: parsers, markers, the Review line", sec_pure), ("run: a binding the reader refuses", sec_bad_binding), ("run: direct source guard", sec_lane_source_guard), ("stub: the gh stand-in shadows gh and refuses the unlisted", sec_stub_proof), ("run: no binding", sec_no_binding), ("triage: label moves and body lines", sec_labels), ("node: the adapter in stub mode", sec_node), ("ops: weekly and compile", sec_ops), ("live: one real claude -p call", sec_live)]
 INDEX = os.environ.get("OURO_TEST_INDEX")

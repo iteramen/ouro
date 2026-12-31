@@ -190,6 +190,28 @@ function Invoke-Step([scriptblock]$Step) {
     if ($stop) { Write-Host "    | STOP: $stop" -ForegroundColor DarkGray }
     [pscustomobject]@{ Lines = @($lines); Stop = $stop; Gh = @(Get-GhLog) }
 }
+# Invoke-Step while another process seems to hold a git lock: $Lock exists during the first $Times
+# git calls whose arguments match $Pattern, so git itself refuses them. Adds Tried, the calls matched.
+function Invoke-LockedStep([string]$Lock, [string]$Pattern, [int]$Times, [scriptblock]$Step) {
+    $native = ${function:Invoke-Native}
+    $seen = @{ Tried = 0 }
+    function Invoke-Native {
+        param([string]$Exe, [string[]]$Arguments)
+        if ($Exe -ne 'git' -or ($Arguments -join ' ') -notmatch $Pattern) { return & $native $Exe $Arguments }
+        $seen.Tried++
+        if ($seen.Tried -gt $Times) { return & $native $Exe $Arguments }
+        $null = New-Item -ItemType Directory -Force -Path (Split-Path $Lock -Parent)
+        $null = New-Item -ItemType File -Path $Lock
+        try { & $native $Exe $Arguments } finally { Remove-Item -LiteralPath $Lock }
+    }
+    $result = Invoke-Step $Step
+    $result | Add-Member -NotePropertyName Tried -NotePropertyValue $seen.Tried -PassThru
+}
+# A fetch of origin's $Branch that loses its remote-tracking ref to another process $Times times.
+function Invoke-LostFetch([string]$Main, [string]$Branch, [int]$Times, [scriptblock]$Step) {
+    $null = G $Main update-ref -d "refs/remotes/origin/$Branch"
+    Invoke-LockedStep (Join-Path $Main ".git/refs/remotes/origin/$Branch.lock") "^fetch .*\b$Branch\b" $Times $Step
+}
 # The script as a person runs it: a pwsh child from $From, its exit code and lines.
 function Invoke-Child([string]$Script, [string[]]$Arguments, [string]$From) {
     Clear-GhLog

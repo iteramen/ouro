@@ -113,7 +113,8 @@ class ProbeCredentialTests(unittest.TestCase):
                 self.assertEqual(env["CLAUDE_CONFIG_DIR"], "/claude-config", f"claude {label}: named past the private home")
         claude_env = {**process.worker_env(settings), "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
         self.assertUnchanged(seen[2][0], "claude READ", claude_env)
-        self.assertUnchanged(seen[3][0], "claude BUILD", claude_env)
+        # BUILD alone may set a tool timeout past ouro's 600-second limit on its commands.
+        self.assertUnchanged(seen[3][0], "claude BUILD", {**claude_env, "BASH_MAX_TIMEOUT_MS": "660000"})
 
     def test_qwen_probe_launches_without_credentials_and_read_and_build_unchanged(self):
         seen = []

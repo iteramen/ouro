@@ -73,6 +73,21 @@ def exercise(h):
                 and not c.prompts("REVIEW") and not any(s.startswith("pr merge") for s in c.sigs())
                 and any(h.stop_comment_ok(s, "review cap") for s in h.stops_of(c)))
 
+    # CI validation needs no caller proof, so this row runs on every platform. The first session hits the limit and answers no JSON.
+    stopped = "Stopped by ouro's time limit earlier in this run"
+    c = h.happy_case("execution-time-limit-ci", binding=binding.replace("[ship]\n", '[ship]\nvalidation = "ci"\nvalidation_checks = ["ci"]\n'),
+                     files={"gates/check.py": "import time\ntime.sleep(60)\n"})
+    c.real_executor = True
+    c.node("BUILD", {"_raw": "no json", "_run": [command], "_limits": {command: 1}}, 1)
+    code, out, err = c.ouro("run", "1")
+    first, second_brief = ((c.nodes / f"BUILD.{k}.prompt.txt").read_text(encoding="utf-8") for k in (1, 2))
+    h.check("the second session of a BUILD is not granted a command the limit stopped in the first, and its brief says so",
+            f"Bash({command})" in c.node_call("BUILD")["tools"] and f"Bash({command})" not in c.node_call("BUILD", 2)["tools"]
+            and stopped not in first and stopped in second_brief and f"- `{command}` (cheap" not in second_brief)
+    h.check("under CI validation the brief leaves a stopped gate's proof to the checks, which carry the run to Ready",
+            f"- `{command}` (the pull request's checks prove it)" in second_brief.partition(stopped)[2]
+            and code == 0 and ready(c) and len(c.prompts("BUILD")) == 2)
+
     if not caller_supported:
         for name, answer in (("candidate", successes), ("pending", {"validation_pending": [
                 {"cmd": cmd, "reason": "worker executable unavailable"} for cmd in (command, second)]})):
@@ -370,6 +385,25 @@ def exercise(h):
     code, out, err = c.ouro("run", "1", "--validate")
     h.check("genuine exact-head caller validation satisfies all required commands",
             code == 0 and ready(c) and "Missing successful execution evidence" not in out)
+
+    # The stopped gate is the only granted command, so withholding it leaves the next BUILD an empty list.
+    c = h.happy_case("execution-time-limit", binding=binding,
+                     files={"gates/check.py": "import time\nprint('started', flush=True)\ntime.sleep(60)\n"})
+    c.node("BUILD", {**h.BUILD, "_run": [command], "_limits": {command: 1}}, 1)
+    c.node("BUILD", {**h.BUILD, "writes": {"src/app.py": "fixed again\n"},
+                     "validation_pending": [{"cmd": command, "reason": "ouro's time limit"}]}, 2)
+    code, out, err = c.ouro("run", "1")
+    briefs = [(c.nodes / f"BUILD.{k}.prompt.txt").read_text(encoding="utf-8") for k in (1, 2)]
+    grants = [json.loads((c.nodes / f"BUILD.{k}.call.json").read_text(encoding="utf-8"))["tools"] for k in (1, 2)]
+    h.check("the next BUILD of the invocation is not granted a gate the time limit stopped, and its brief says so",
+            f"Bash({command})" in grants[0] and f"Bash({command})" not in grants[1] and stopped not in briefs[0]
+            and f"- `{command}` (list it in `validation_pending`" in briefs[1].partition(stopped)[2]
+            and f"- `{command}` (cheap" not in briefs[1])
+    h.check("a withheld gate stays required and is no uncovered stop",
+            code == 4 and "Missing successful execution evidence" in out and "waiting for validation" in out
+            and not ready(c) and not h.stops_of(c) and len(c.prompts("BUILD")) == 2)
+    h.check("the BUILD brief says to run listed commands in the foreground, past ouro's limit",
+            "Run each listed command in the foreground" in briefs[0] and "set 660 seconds" in briefs[0])
 
     c = h.happy_case("execution-driver-mutation", files={
         "gates/check.py": "from pathlib import Path\nPath('src/app.py').write_text('changed by gate')\n",

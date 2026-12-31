@@ -217,6 +217,25 @@ class RuntimeTests(unittest.TestCase):
         with self.assertRaises(sh.DriverError):
             schema.validate_answer("TRIAGE", {"verdict": "NEEDS-RULING", "question": ""})
 
+    def test_every_key_a_brief_asks_for_is_in_its_strict_schema(self):
+        import re
+
+        def keys(spec):
+            nested = [*([spec["items"]] if "items" in spec else []), *spec.get("anyOf", []), *(spec.get("properties") or {}).values()]
+            return set(spec.get("properties") or ()) | {k for s in nested for k in keys(s)}
+        for name in schema.SCHEMAS:
+            text = (BASE / "bin" / "ouro" / "prompts" / f"{name.lower()}.md").read_text(encoding="utf-8")
+            template = re.search(r"(?m)^Answer with one JSON object and nothing after it:\n((?:[{ ].*\n)+)", text)
+            self.assertIsNotNone(template, name)
+            asked = set(re.findall(r'"(\w+)":', template.group(1)))
+            self.assertTrue(asked, name)
+            self.assertEqual(asked - keys(schema.SCHEMAS[name]), set(), f"{name}'s brief asks for keys its strict schema refuses")
+        ruled = {"route": "ruled-out", "reason": "", "ruling": "https://example.invalid/r"}
+        review = schema.SCHEMAS["REVIEW"]
+        answer = {**sample(review), "findings": [{**sample(review["properties"]["findings"]["items"]), **ruled, "severity": "L"}],
+                  "residue": [{**sample(review["properties"]["residue"]["items"]), **ruled}]}
+        schema.validate(answer, review)
+
     def test_triage_wire_verdicts_match_the_driver(self):
         from ouro import triage
         spec = schema.SCHEMAS["TRIAGE"]

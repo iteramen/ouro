@@ -121,7 +121,7 @@ function Invoke-MergePullRequest {
         throw "#$Pr has a review thread nobody answered - reply in it or resolve it:`n$($open -join "`n")"
     }
 
-    $fetch = Invoke-Native git @('fetch', '-q', 'origin', $b.Default, "refs/pull/$Pr/head")
+    $fetch = Invoke-Fetch @('-q', 'origin', $b.Default, "refs/pull/$Pr/head")
     if ($fetch.Code -ne 0) { throw "cannot fetch origin/$($b.Default) and #$Pr's head: $($fetch.Text)" }
     if ((Invoke-Native git @('cat-file', '-e', "$head^{commit}")).Code -ne 0) { throw "#$Pr's head $head did not fetch" }
     $range = "origin/$($b.Default)..$head"

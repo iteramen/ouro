@@ -63,6 +63,7 @@ the binding without it. `templates/ouro.toml.example` is the copy-paste example.
 | `ship.review_sandbox` | `true`, `false` | `false` | `true` confines the REVIEW node's PROBE commands to a harness sandbox: `ouro run` refuses before any tracker call, naming the backend, the platform and the missing piece, when the reviewer role's backend (the developer's `[runtime.roles.reviewer]`, else `runtime.backend`) has no sandbox route on the host, or the host is native Windows, WSL1 or another platform outside Linux, WSL2 and macOS, or the route's prerequisites are missing; Codex's route is its own write boundary, on Linux and macOS (its PROBE admission refuses WSL); Claude's route is Claude Code's sandbox (bubblewrap on Linux and WSL2, which needs `bwrap` and `socat` on PATH; Seatbelt on macOS): its PROBE review node launches with `sandbox.enabled`, `allowUnsandboxedCommands = false`, `failIfUnavailable` and an empty `sandbox.network.allowedDomains`, and with `CLAUDE_CODE_TMPDIR` and `TMPDIR` naming a temp directory private to that launch, which the driver deletes when the node returns, so its commands write only in the disposable review copy and that directory (never the `/tmp/claude-<uid>` every Claude session of the user shares) and reach no network; Qwen Code's route is its tool execution sandbox, on Linux alone (its macOS route is untested), which needs `/usr/bin/bwrap`, the one bwrap it runs: its PROBE review node launches with `tools.executionSandbox` (backend `bwrap`, `workspace-write` on the review copy, `network: closed`) and deny rules for `git push`, `git commit` and `gh`; Qwen Code runs no executable hook there, so ouro's allow-list hook never runs and its grant check does not discard that node's answer: the sandbox and the deny rules are that node's boundary, and every other Qwen Code node keeps the hook; a repository key, since the threat is the repository's: a repository that takes outside contributions sets it, and no developer binding unsets it |
 | `ship.validation` | `local`, `ci` | `local` | final-input validation authority for PR flows; inline direct checks remain local |
 | `ship.validation_checks` | exact GitHub check names | none; required under `ci` | nonempty unique names declaring aggregate CI coverage of selected nonlocal gates |
+| `ship.ready_checks` | exact GitHub check names | none: every head waits for every `validation_checks` name | checks the workflow must skip on drafts and run on `ready_for_review` (see Validation authority below). `check` refuses it empty, naming a check outside `validation_checks`, naming all of them, or set without `validation = "ci"` |
 | `ship.acceptance_runners` | command prefixes | none, the built-in runners alone | runner prefixes the driver treats as it treats its built-in ones (`python3 `, `python `, `pwsh `, `dotnet `, `npm `, `npx `, `pytest`, `bash `, `go test`): an acceptance command starting with one is granted to BUILD, in the body's acceptance sections and in an `Acceptance command:` field, by `run` and `triage` alike (contract §4, Explicit acceptance grants); matched as a plain string prefix exactly as written, so `"cargo "` with its trailing space admits `cargo test` and not `cargo-audit`; a prefix adds a runner, never shell grammar: the command still takes the single-command form; `check` refuses an entry that is empty, whitespace only, or holds a newline, CR, NUL or any of ``; & \| < > ` $`` |
 | `ship.copilot_bot_id` | a Bot node id | none; required under `copilot` | the id the review request names; github.com-wide, not the repository's; a developer's `review.reviewer = "copilot"` needs it too |
 | `ship.external_cli` | `grok`, `claude`, `codex`, `copilot`, `qwen` | none; required under `external-audit` | the CLI `bin/external-audit.py` runs as the reader; the default for a developer binding that names no `review.external_cli` |
@@ -232,6 +233,29 @@ inventory entries supply no authority and do not veto trusted evidence. Unique s
 status rows retain ordinary authority only while the head and rollup remain unchanged.
 No workflow is dispatched by the driver. `validation_checks` has no effect in local
 mode. Update older Ouro pins before adding these keys, since older readers reject unknown keys.
+
+`ship.ready_checks` lists the checks to defer until the pull request is Ready. In this example,
+the workflow must run the Linux gates on drafts and defer the Windows gates until Ready.
+
+```toml
+[ship]
+validation = "ci"
+validation_checks = ["gates (windows)", "gates (linux)"]
+ready_checks = ["gates (windows)"]
+```
+
+The workflow must skip the ready checks' work on every draft head (BUILD and each fix round)
+and start those checks on `ready_for_review`. The driver omits their names when verifying
+`validation_checks` on drafts, but it still waits for whole pull request workflow runs and
+judges each by its conclusion. If the Windows gates run on a draft, the driver waits for them.
+If they cause the run to fail and the failure persists on rerun, the driver opens a fix round.
+
+Once the driver marks the pull request Ready, it reads the newest ready-for-review event's
+time from GitHub's timeline. Each ready check must have a successful rollup row from a run
+started at or after that time. A pass or skip from the same head's draft days does not count.
+The Actions reconciliation above cannot supply this proof. A ready check failure returns the
+pull request to draft (`gh pr ready --undo`) for a fix round and re-review before the driver
+marks it Ready again. Any fix round on a Ready pull request returns it to draft first.
 
 ### Model tiers
 

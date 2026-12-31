@@ -69,6 +69,75 @@ class ExecutionTests(unittest.TestCase):
             self.assertIsNone(row["inputs"])
             self.assertEqual(row["error"], "execution unavailable")
 
+    def limited_fixture(self, directory):
+        """A repository, a command that logs each start outside it, writes to both streams and hangs, and one that exits 9."""
+        root, starts = directory / "work", directory / "starts"
+        root.mkdir()
+        self.assertEqual(sh.run(["git", "init", "-q", str(root)]).code, 0)
+        (root / "slow.py").write_text(
+            f"import sys, time\nopen({str(starts)!r}, 'a').write('x')\nprint('partial out', flush=True)\n"
+            "print('partial err', file=sys.stderr, flush=True)\ntime.sleep(60)\n", encoding="utf-8")
+        (root / "red.py").write_text(f"open({str(starts)!r}, 'a').write('r')\nraise SystemExit(9)\n", encoding="utf-8")
+        policy = {"root": str(root), "edit": True, "probe": False, "evidence": str(directory / "commands.jsonl"),
+                  "commands": [sh.cmdline([sys.executable, name]) for name in ("slow.py", "red.py")]}
+        (directory / "policy.json").write_text(json.dumps(policy), encoding="utf-8")
+        return policy, starts, lambda: [json.loads(line) for line in (directory / "commands.jsonl").read_text().splitlines()]
+
+    def assert_limit_message(self, text):
+        for fragment in ("timed out after 3s", "limit is ouro's own", "longer tool timeout does not raise it",
+                         "does not start this command again in this run"):
+            self.assertIn(fragment, text)
+
+    def test_native_command_past_the_limit_keeps_its_output_and_is_not_started_again(self):
+        with tempfile.TemporaryDirectory(prefix="ouro-limit-") as temporary:
+            directory = pathlib.Path(temporary)
+            _, starts, rows = self.limited_fixture(directory)
+
+            def call(index):
+                out, err = io.StringIO(), io.StringIO()
+                with patch.object(sys, "argv", ["observed", "run", str(directory / "policy.json"), str(index)]), \
+                        patch.object(observed.process, "COMMAND_LIMIT", 3), \
+                        patch.object(sys, "stdout", out), patch.object(sys, "stderr", err):
+                    return observed.main(), out.getvalue(), err.getvalue()
+            code, out, err = call(0)
+            self.assertEqual(code, 1)
+            self.assertIn("partial out", out)
+            self.assertIn("partial err", err)
+            self.assert_limit_message(err)
+            code, out, err = call(0)
+            self.assertEqual((code, out), (1, ""))
+            self.assertIn("not started: this command already hit ouro's time limit", err)
+            self.assertEqual([call(1)[0], call(1)[0]], [9, 9])
+            self.assertEqual(starts.read_text(), "xrr", "one start of the stopped command, two of the failing one")
+            self.assertEqual([(bool(r["error"]), r["timed_out"], r["exit"]) for r in rows()],
+                             [(True, True, None), (True, False, None), (False, False, 9), (False, False, 9)])
+
+    def test_bridge_command_past_the_limit_is_a_tool_result_and_is_not_started_again(self):
+        with tempfile.TemporaryDirectory(prefix="ouro-limit-") as temporary:
+            directory = pathlib.Path(temporary)
+            policy, starts, rows = self.limited_fixture(directory)
+            slow, red = policy["commands"]
+            requests = [{"id": i, "method": "tools/call", "params": {"name": "run", "arguments": {"command": c}}}
+                        for i, c in enumerate((slow, slow, red, red))]
+            output = io.StringIO()
+            with patch.object(tools, "sandbox_argv", side_effect=lambda root, argv: argv), \
+                    patch.object(tools.process, "COMMAND_LIMIT", 3), \
+                    patch.object(sys, "stdin", io.StringIO("\n".join(map(json.dumps, requests)))), \
+                    patch.object(sys, "stdout", output):
+                tools.serve(directory / "policy.json")
+                with self.assertRaises(tools.process.TimedOut, msg="a node without edits keeps its fatal timeout"):
+                    tools.Bridge({**policy, "edit": False}).run(slow)
+            results = [json.loads(line)["result"] for line in output.getvalue().splitlines()]
+            stopped, refused = (json.loads(r["content"][0]["text"]) for r in results[:2])
+            self.assert_limit_message(stopped["error"])
+            self.assertIn("partial out", stopped["stdout"])
+            self.assertIn("partial err", stopped["stderr"])
+            self.assertIn("not started: this command already hit ouro's time limit", refused)
+            self.assertEqual([r["isError"] for r in results], [True, True, False, False])
+            self.assertEqual(starts.read_text(), "xrrx", "the last start is the node without edits")
+            self.assertEqual([(bool(r["error"]), r["timed_out"], r["infrastructure"], r["exit"]) for r in rows()],
+                             [(True, True, False, None), (True, False, False, None), (False, False, False, 9), (False, False, False, 9)])
+
     def test_git_state_and_submodules_are_execution_inputs(self):
         with tempfile.TemporaryDirectory(prefix="ouro-proof-git-") as temporary:
             root = pathlib.Path(temporary) / "root"

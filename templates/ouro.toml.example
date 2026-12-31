@@ -39,6 +39,12 @@ landing = "merge-squash"
 # `actions/`, `hooks/`, `release/` or `.claude/`, or whose first segment holds a wildcard (it
 # reaches every top-level directory). Table: ouro/docs/binding.md.
 # direct = ["docs/notes/*.md"]
+# Who proves a PR head: local (default) or the PR's exact GitHub checks. Under ci, ready_checks
+# names the slow checks only the head marked Ready waits for; draft heads wait for the rest.
+# Table: ouro/docs/binding.md.
+# validation = "ci"
+# validation_checks = ["gates (linux)", "gates (windows)"]
+# ready_checks = ["gates (windows)"]
 # One developer's own policy, keyed by gh login (compared without regard to case). An entry sets
 # `policy`, `unattended_classes` or both; a key it leaves out is the repository's. It goes after
 # every [ship] key above. Table: ouro/docs/binding.md.

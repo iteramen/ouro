@@ -16,6 +16,17 @@ class DriverError(Exception):
     """Exit 1: a script failed, a node answered nothing parseable, the platform refused."""
 
 
+class TimedOut(DriverError):
+    """run()'s timeout passed; `out` and `err` hold what the command had written when its process tree ended."""
+    out = err = ""
+
+
+COMMAND_LIMIT = 600  # seconds one command of a BUILD session may take
+LIMIT_NOTE = ("The limit is ouro's own: a longer tool timeout does not raise it, and ouro does not start this command "
+              "again in this run.")
+LIMIT_REFUSAL = "not started: this command already hit ouro's time limit in this run. " + LIMIT_NOTE
+
+
 _cancellation_state = threading.local()
 
 
@@ -316,6 +327,12 @@ def run(argv, cwd=None, prompt=None, timeout=600, env=None, observe=None, output
             if (os.fstat(out.fileno()).st_size + os.fstat(err.fileno()).st_size > output_limit
                     or os.fstat(err.fileno()).st_size > stderr_limit):
                 raise DriverError("runtime output limit exceeded")
+
+        def captured():
+            out.seek(0)
+            err.seek(0)
+            return (out.read(output_limit).decode("utf-8", "replace"),
+                    err.read(stderr_limit).decode("utf-8", "replace"))
         try:
             # Implicit Windows batch launchers lose file-backed stdin. A pipe
             # preserves it; nonblocking writes below keep backpressure bounded.
@@ -370,7 +387,7 @@ def run(argv, cwd=None, prompt=None, timeout=600, env=None, observe=None, output
                             owned.setdefault(p.pid, table[p.pid][1])
                         descendants(table, owned)
                     if time.monotonic() - start >= timeout:
-                        raise DriverError(f"runtime timed out after {timeout}s")
+                        raise TimedOut(f"runtime timed out after {timeout}s")
                     bound()
                     if exchange is not None:
                         received = os.pread(out.fileno(), output_limit, offset)
@@ -393,10 +410,7 @@ def run(argv, cwd=None, prompt=None, timeout=600, env=None, observe=None, output
                 if exchange is not None:
                     # Configuration payloads and stderr never become outward diagnostics.
                     return R(p.returncode, "", "", argv)
-                out.seek(0)
-                err.seek(0)
-                return R(p.returncode, out.read(output_limit).decode("utf-8", "replace"),
-                         err.read(stderr_limit).decode("utf-8", "replace"), argv)
+                return R(p.returncode, *captured(), argv)
             finally:
                 defer_cancellation()
         finally:
@@ -405,6 +419,7 @@ def run(argv, cwd=None, prompt=None, timeout=600, env=None, observe=None, output
                     p.stdin.close()
                 if os.name == "nt":
                     primary = str(sys.exception()) if sys.exception() is not None else None
+                    kind = TimedOut if isinstance(sys.exception(), TimedOut) else DriverError
                     if job:
                         kernel.TerminateJobObject(job, 1)
                         kernel.CloseHandle(job)
@@ -417,13 +432,16 @@ def run(argv, cwd=None, prompt=None, timeout=600, env=None, observe=None, output
                         _wait_windows_exit(p)
                     except DriverError as ex:
                         if primary is not None:
-                            raise DriverError(f"{primary}; {ex}") from ex
+                            raise kind(f"{primary}; {ex}") from ex
                         raise
                 else:
                     _cleanup_posix(p, owned, environment)
             try:
                 finish_cleanup(cleanup)
             finally:
+                # Read only now: a seek while the child lives would move its own write offset.
+                if isinstance(stopped := sys.exception(), TimedOut) and exchange is None:
+                    stopped.out, stopped.err = captured()
                 if observe is not None:
                     failed = sys.exception() is not None
                     try:

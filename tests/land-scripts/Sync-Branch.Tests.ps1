@@ -159,6 +159,43 @@ try {
 }
 finally { Pop-Location }
 
+Write-Host 'a fetch that loses the tracking ref to another process is run once more, and no other failure is'
+$w = New-SyncWorld 'race'; $m = $w.Main
+$null = G $m checkout -q feat/x
+$null = G $m push -q origin feat/x
+Push-Location -LiteralPath $m
+try {
+    Set-Gh $NoPrs
+    $r = Invoke-LostFetch $m 'master' 2 { Invoke-SyncBranch }
+    Assert-Match '^cannot fetch origin/master: .*(cannot lock ref|fetching ref \S+ failed: reference already exists)' $r.Stop 'a ref lost twice stops with git''s message'
+    Assert-Equal 2 $r.Tried 'after two tries'
+    $r = Invoke-LostFetch $m 'feat/x' 1 { Invoke-SyncBranch -Sync rebase }
+    Assert-Equal '' $r.Stop 'a rebase sync carries on after losing origin''s branch once'
+    Assert-Equal 2 $r.Tried 'with a second fetch of the branch'
+    Assert-Equal "lease: $($w.XTip)" $r.Lines[-1] 'and prints the lease'
+    $null = G $m reset -q --hard $w.XTip
+    $r = Invoke-LostFetch $m 'master' 1 { Invoke-SyncBranch }
+    Assert-Equal '' $r.Stop 'a merge sync carries on after losing origin''s default branch once'
+    Assert-Equal "$($w.XTip) $($w.BaseTip)" (@(G $m log -1 --format=%P) -join ' ') 'and merges the tip origin has'
+    $null = G $m remote set-url origin (Join-Path $Scratch 'no-such-origin.git')
+    $r = Invoke-LostFetch $m 'master' 0 { Invoke-SyncBranch }
+    Assert-Match '^cannot fetch origin/master: ' $r.Stop 'an origin that does not read stops'
+    Assert-Equal 1 $r.Tried 'after one try'
+}
+finally { Pop-Location }
+# Newer git's own words (2.51 has them, in builtin/fetch.c), scripted because the host's git may be older.
+foreach ($case in @(@('incorrect old value provided', 2), @('reference already exists', 2), @('invalid new value provided', 1))) {
+    $seen = @{ Tried = 0 }
+    $null = & {
+        function Invoke-Native {
+            $seen.Tried++
+            [pscustomobject]@{ Code = 1; Out = @(); Text = "error: fetching ref refs/remotes/origin/master failed: $($case[0])" }
+        }
+        Invoke-Fetch @('origin', 'master')
+    }
+    Assert-Equal $case[1] $seen.Tried "a fetch that fails with '$($case[0])' runs this many times"
+}
+
 Write-Host 'the entry point: a child process, the exit codes and the STOP line'
 $w = New-SyncWorld 'w3'; $m = $w.Main
 $null = G $m checkout -q feat/x

@@ -16,7 +16,90 @@ def acceptance_build(h, command):
     return answer
 
 
+def clone_gate(h):
+    """Run the real portable gates with local Git repositories and a network-free gh stand-in."""
+    import types
+    from ouro import sh
+
+    root = h.TMP / "clone-gate"
+    root.mkdir()
+    source, dest = root / "source", root / ".pin"
+    source.mkdir()
+    h.git(source, "init", "-q")
+    (source / "input").write_text("original", encoding="utf-8")
+    h.git(source, "add", "input")
+    h.git(source, "-c", "user.name=fixture", "-c", "user.email=test@example.org", "commit", "-qm", "one")
+    sha = h.git(source, "rev-parse", "HEAD")
+    h.git(source, "tag", "v1")
+    h.git(source, "-c", "user.name=fixture", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-qm", "two")
+    h.git(source, "tag", "v2")
+    origin = "https://github.com/example/inputs.git"
+    command = "gh repo clone example/inputs .pin -- --depth 1 --branch v1"
+    calls = []
+    tools = root / "tools"
+    script = root / "lookup.py"
+    script.write_text("import sys\nassert sys.argv[1:] == ['api', '--hostname', 'github.com', "
+                      "'repos/example/inputs/commits/v1', '--jq', '.sha']\n"
+                      f"print('{sha}')\n", encoding="utf-8")
+    h.shim(tools, "gh", script)
+    env = {"PATH": str(tools) + os.pathsep + os.environ["PATH"], "GH_HOST": "github.com"}
+
+    def run(argv, **kwargs):
+        if argv[1:3] == ["repo", "clone"]:
+            calls.append(argv[1:])
+            result = sh.run(["git", "clone", "-q", "--branch", "v1", str(source), str(dest)], cwd=root)
+            if result.code == 0:
+                h.git(dest, "remote", "set-url", "origin", origin)
+            return result
+        return sh.run(argv, **kwargs)
+
+    tree = types.SimpleNamespace(path=root, admin=lambda: root)
+    driver = types.SimpleNamespace(env=types.SimpleNamespace(run=run), _note=lambda **kw: None)
+
+    def gate(head, cmd=command):
+        with patch("ouro.execution.ci_inputs"), patch.dict(os.environ, env):
+            return h.runmod.Run.portable_gates(driver, head, [(cmd, {})], [], ci=True, tree=tree)
+
+    h.check("missing destination executes the original clone", gate("first") is None and calls == [command.split()[1:]])
+    h.check("a new head rechecks and reuses a clean pinned clone with evidence",
+            gate("second") is None and len(calls) == 1 and sha in (root / "ouro-gates/gate-0.log").read_text()
+            and driver.gate_log == [{"cmd": command, "sha": "second", "exit": 0}])
+    native_clone_gate(h, root, command, sha, env)
+    h.git(dest, "checkout", "-q", "v2")
+    h.check("different checkout fails", gate("third") is not None)
+    h.git(dest, "checkout", "-q", "v1")
+    h.git(dest, "remote", "set-url", "origin", "https://github.com/other/inputs.git")
+    h.check("different repository fails", gate("fourth") is not None)
+    h.git(dest, "remote", "set-url", "origin", "git@github.com:example/inputs.git")
+    h.check("BUILD's existing SSH clone passes", gate("fifth") is None)
+    (dest / "input").write_text("changed", encoding="utf-8")
+    h.check("dirty clone fails without discarding changes", gate("sixth") is not None and (dest / "input").read_text() == "changed")
+    h.git(dest, "restore", "input")
+    (dest / "extra").touch()
+    h.check("untracked input fails", gate("seventh") is not None)
+    (dest / "extra").unlink()
+    h.check("other clone options do not qualify for reuse", gate("eighth", command + " --no-checkout") is not None)
+    h.git(dest, "update-index", "--assume-unchanged", "input")
+    h.check("hidden index entries cannot certify a clean input", gate("ninth") is not None)
+    h.git(dest, "update-index", "--no-assume-unchanged", "input")
+    script.write_text("raise SystemExit(1)", encoding="utf-8")
+    h.check("unavailable remote evidence cannot grant a pass", gate("tenth") is not None)
+
+
+def native_clone_gate(h, root, command, sha, env):
+    from ouro import sh, validation
+    try:
+        validation.check_platform()
+    except sh.DriverError:
+        return
+    log = root / "validation.log"
+    with patch.dict(os.environ, env):
+        h.check("the native bounded validator records the same proof",
+                validation.execute(command, root, log) == 0 and sha in log.read_text())
+
+
 def exercise(h):
+    clone_gate(h)
     subset = "python3 probes/subset.py --case selected"
     files = {
         "probes/subset.py": "import runpy\nfn=runpy.run_path('src/app.py')['compute_total']\nassert fn([1,2,3]) == 6, 'selected total expected six'\nprint('selected subset passed')\n",

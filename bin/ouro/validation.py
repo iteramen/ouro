@@ -12,7 +12,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import sh
+from . import clone_input, sh
 from .runtime.process import cancellation, check_platform, defer_cancellation, finish_cleanup, worker_env
 
 TIMEOUT = 3600
@@ -186,7 +186,7 @@ def execute(cmd, cwd, log, settings=None):
     if not exe:
         log.write_text("executable unavailable\n", encoding="utf-8")
         return 75
-    argv[0] = exe
+    argv = [exe, *argv[1:]] if extra else clone_input.validation_argv(argv, exe, cwd)
     # A temporary file avoids unbounded captured output. Poll its size and abort on
     # overflow; only the bounded prefix is retained as durable evidence.
     with tempfile.TemporaryFile() as output:

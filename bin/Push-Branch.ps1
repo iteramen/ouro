@@ -65,7 +65,15 @@ function Invoke-PushBranch {
     if ($ExpectedHead) {
         # A SHA source is not a local branch name, so push -u cannot establish
         # this association itself. Setting the upstream never rewrites its tip.
-        $null = Invoke-Read git @('branch', "--set-upstream-to=origin/$branch", $branch)
+        $upstream = @('branch', "--set-upstream-to=origin/$branch", $branch)
+        # Another process in the clone holds .git/config's lock for one write; git does not wait for it.
+        for ($i = 1; $i -lt 5; $i++) {
+            $u = Invoke-Native git $upstream
+            if ($u.Code -eq 0) { return }
+            if ($u.Text -notmatch 'could not lock config file') { break }
+            Start-Sleep -Milliseconds 200
+        }
+        $null = Invoke-Read git $upstream
     }
 }
 

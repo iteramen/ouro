@@ -20,6 +20,63 @@ release takes a patch.
 
 ## [UNRELEASED]
 
+## [v1.13.0] - 2026-12-31
+
+- Overlapping `ouro run` processes for different issues in one clone are supported on Claude Code
+  and Qwen Code, not yet on Codex. A run no longer fails because another one holds the clone's Git
+  config or has just moved the same remote-tracking ref, and one run at a time uses the main
+  checkout for the direct lane: a second one continues as express from a worktree, and a resumed
+  one whose direct commit is already published refuses until the first ends.
+
+- Triage now states what expected behavior a reported defect contradicts, and cites the evidence,
+  before it promotes the issue. With no such basis it posts NEEDS-RULING, asking whether the
+  behavior is intended; a speculative or never-observed failure takes CHECKPOINT.
+
+- A BUILD command that ouro's 600-second limit stops is not started again in the same `ouro run`
+  invocation: a second call is refused, and a later BUILD is not granted the command and is told
+  why. Its proof stays required. The result names the limit as ouro's and carries the output
+  written so far; on Codex it no longer fails the whole BUILD. The BUILD brief says to run
+  commands in the foreground, and the Claude Code launch allows a tool timeout past the limit.
+
+- When a check first appears as pending at the merge decision, the driver waits with
+  instructions to resume. A failed or cancelled check still stops the run with an error.
+
+- Validation can reuse a clean GitHub clone left by BUILD or an earlier gate at the same
+  requested revision. It checks the origin and resolves the ref on GitHub before accepting
+  the checkout. A missing destination still runs the granted clone command.
+
+- A landing's follow-up step can file two or more `issue` leftovers that describe one defect as
+  one issue: the FOLLOW-UP node names the covered items in an entry's `merged`, the issue's body
+  lists each one, and the `**Follow-ups filed**` comment names them under its entry. A merge
+  across routes, or one naming an item the node was not handed, is refused and listed, and each
+  leftover is still filed.
+- A landing now triages each issue its follow-up step files with route `issue`, in number order,
+  one line each with its verdict, as it triages the blocked issues the landing unblocks: a filed
+  leftover that is stale or needs an owner ruling is graded at once, not left at `needs-triage`
+  for a person. `idea` and `ledger` entries are not triaged, and a triage that fails is reported
+  on its line without failing the landing.
+- A manual check of the landing change is no longer filed as a follow-up issue. REVIEW gains a
+  `manual` route for a residue item that only says such a check is still to run: the driver files
+  nothing for it and adds it to the `**Manual acceptance**` comment on the issue, beside BUILD's
+  own manual acceptance lines. An L finding routed `manual` is filed as an `issue`.
+- **Consumer contract:** new binding key `ship.ready_checks`, a strict nonempty subset of
+  `ship.validation_checks`, valid only under `ship.validation = "ci"`. Workflows using this key
+  must skip the ready checks' work on drafts and start those checks on `ready_for_review`.
+  Drafts still wait for whole workflow runs. A ready check that causes a persistent workflow
+  failure on a draft triggers a fix round. Merge requires each ready check to pass in a run
+  started at or after the latest ready event. A failure there returns the pull request to draft
+  for a fix round and re-review. `check` refuses the key empty, naming a check outside
+  `validation_checks`, naming all of them, or set without CI validation. Bindings without the
+  key need no changes and keep every head waiting for every check.
+- On Codex and Qwen Code, a REVIEW node can now route a leftover `ruled-out` with the ruling's URL,
+  and a TRIAGE node can return its proposed `replacements` anchor lines: their strict answer
+  schemas lacked the `ruling` and `replacements` fields their briefs ask for, so the ruling was
+  refused and the replacement lines were dropped.
+- Triage no longer clears an `**Unblocks when:**` line that names another reference beside the one
+  landed issue: another repository's issue (`repo#N`, `owner/repo#N`) or a URL. The line stays and
+  the `**Triage**` comment says why. The compile program's finish view no longer reads such a
+  trigger as fired.
+
 ## [v1.12.1] - 2026-12-10
 
 - A standing ruling now filters a landing's leftovers. The REVIEW node's brief carries the

@@ -335,6 +335,11 @@ if mode=='nonzero':sys.exit(7)
         with patch.object(process, "_wait_windows_exit", side_effect=refuse_after_owned_exit):
             with self.assertRaisesRegex(sh.DriverError, "output limit exceeded; native exit proof refused control"):
                 process.run(command, cwd=cwd, output_limit=512 * 1024, timeout=5)
+            # A BUILD command's time limit is told apart by this type, so a failed exit proof must keep it, and the output.
+            command[-1] = "import time; print('partial', flush=True); time.sleep(30)"
+            with self.assertRaisesRegex(process.TimedOut, "timed out after 5s; native exit proof refused control") as caught:
+                process.run(command, cwd=cwd, timeout=5)
+            self.assertEqual(caught.exception.out.strip(), "partial")
         cwd.rmdir()
 
     def test_budget_code_is_recognized_without_retaining_provider_message(self):

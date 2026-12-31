@@ -150,6 +150,9 @@ import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from ouro.records import FOLLOW_UP_SECTIONS  # noqa: E402 -- the driver's own section headings, beside this script in bin/
+
 # The floor every bin/*.py shares.
 if tuple(sys.version_info[:2]) < (3, 12):
     sys.stderr.write(f"loop-outcomes.py needs Python 3.12+; this python is {sys.version_info[0]}.{sys.version_info[1]}\n")
@@ -883,10 +886,7 @@ def follow_ups_of(comments, approvers):
     if not posted:
         return (0, 0, 0)
     head = posted[-1][1].split("\nNot filed", 1)[0]  # the driver's reading, filed_follow_ups in bin/ouro/records.py
-    # bin/ouro/run.py's sections after the entries list routes, items ruled out, known limits and items answered resolved,
-    # not entries
-    head = re.split(r"\n(?:Residue routes not tied to the record|Ruled out, not filed|Routed `ruled-out`, refused, so filed"
-                    r"|Known limits, not filed|Resolved after review|Answered resolved and refused, so filed):", head, maxsplit=1)[0]
+    head = re.split(r"\n(?:" + "|".join(map(re.escape, FOLLOW_UP_SECTIONS)) + r"):", head, maxsplit=1)[0]
     routes = [(m.group(1) if (m := ROUTE_TAG.search(e)) else "ledger" if LEDGER_ENTRY.search(e) else "issue")
               for e in (line[2:] for line in head.splitlines() if line.startswith("- "))]
     return tuple(routes.count(r) for r in ("issue", "idea", "ledger"))

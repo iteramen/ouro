@@ -5,12 +5,13 @@ import re
 from .sh import DriverError
 
 
-def graphql_issue(env, query, n):
-    """Issue #n as `query` reads it, and gh's exit code; the issue is None when the read fails or answers no issue."""
+def graphql_issue(env, query, n, key="issue"):
+    """Issue #n (pull request #n with `key="pullRequest"`) as `query` reads it, and gh's exit code; the issue is None when the
+    read fails or answers no issue."""
     owner, repo = env.slug.split("/", 1)
     r = env.gh("api", "graphql", "-f", f"query={query}", "-f", f"o={owner}", "-f", f"r={repo}", "-F", f"n={n}", check=False)
     try:
-        issue = json.loads(r.out)["data"]["repository"]["issue"] if r.code == 0 else None
+        issue = json.loads(r.out)["data"]["repository"][key] if r.code == 0 else None
     except (ValueError, KeyError, TypeError):
         issue = None
     return (issue if isinstance(issue, dict) else None), r.code
